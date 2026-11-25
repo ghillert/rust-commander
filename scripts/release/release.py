@@ -290,7 +290,7 @@ def missing_assets(api, release, directory, expected):
 
 
 def write_config(directory, version, names, config_path, upload_checksums=True):
-    config = json.loads((ROOT / "jreleaser.json").read_text())
+    config = json.loads((ROOT / "jreleaser.json").read_text(encoding="utf-8"))
     config["project"]["version"] = version
     config["files"] = {"artifacts": [{"path": str((directory / name).resolve())} for name in names]}
     github = config["release"]["github"]
