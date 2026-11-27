@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 use windows_sys::Win32::{
-    System::SystemServices::{MK_LBUTTON, SS_ENDELLIPSIS, SS_LEFT},
+    System::SystemServices::{SS_ENDELLIPSIS, SS_LEFT},
     UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
 };
 const SUBCLASS: usize = 0x52435650;
@@ -617,6 +617,8 @@ impl Platform {
     }
     #[cfg(feature = "screenshot")]
     pub fn smoke(&self, id: &str, value: &str) {
+        use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
+
         unsafe {
             if id == "assert-tools-layout" {
                 let popup = self.state.popup.get();
