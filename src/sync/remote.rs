@@ -48,6 +48,22 @@ pub(super) fn preview(
     rules: &crate::path_rules::PathRules,
     task: &Task,
 ) -> Result<Plan> {
+    if let Some(plan) = preview_once(left, right, direction, rules, task)? {
+        return Ok(plan);
+    }
+    // A directory listing can initially report stale metadata, especially
+    // just after a write on Windows. Rebuild from a fresh, validated snapshot.
+    preview_once(left, right, direction, rules, task)?
+        .context("Folders changed during preview; preview again")
+}
+
+fn preview_once(
+    left: &Location,
+    right: &Location,
+    direction: u8,
+    rules: &crate::path_rules::PathRules,
+    task: &Task,
+) -> Result<Option<Plan>> {
     let compiled = rules.compile()?;
     anyhow::ensure!(
         !matches!(left, Location::Archive { .. }) && !matches!(right, Location::Archive { .. }),
@@ -137,11 +153,11 @@ pub(super) fn preview(
             "Too many differences to review; synchronize a smaller folder"
         );
     }
-    anyhow::ensure!(
-        storage::stamp(left, a, task)? == left_stamp
-            && storage::stamp(right, b, task)? == right_stamp,
-        "Folders changed during preview; preview again"
-    );
+    if storage::stamp(left, a, task)? != left_stamp
+        || storage::stamp(right, b, task)? != right_stamp
+    {
+        return Ok(None);
+    }
     let mut plan = Plan {
         rules: Box::new(rules.clone()),
         left: a.into(),
@@ -156,7 +172,7 @@ pub(super) fn preview(
             plan.items[index].choice = Choice::Skip;
         }
     }
-    Ok(plan)
+    Ok(Some(plan))
 }
 pub(super) fn apply(plan: &Plan, task: &mut Task) -> Result<String> {
     let (left, right) = plan
