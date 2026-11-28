@@ -20,7 +20,7 @@ pub struct Preview {
     pub(crate) presentation: crate::source_view::State,
     pub(crate) source_text: bool,
     pub(crate) complete: bool,
-    pub(crate) svg: bool,
+    pub(crate) svg: Option<std::sync::Arc<crate::viewer::SvgImage>>,
     pub(crate) svg_xml: bool,
     pub(crate) target: Option<(Location, Entry)>,
     changed: Option<Instant>,
@@ -67,7 +67,7 @@ impl Preview {
             self.presentation = Default::default();
             self.source_text = false;
             self.complete = false;
-            self.svg = false;
+            self.svg = None;
             self.svg_xml = false;
             self.image = None;
             self.text.clear();
@@ -116,7 +116,7 @@ impl Preview {
         if let Some(result) = crate::background::poll(&mut self.pending) {
             let result = result.map(|loaded| {
                 if let Some(svg) = loaded.svg {
-                    self.svg = true;
+                    self.svg = Some(svg.image);
                     self.complete = svg.complete;
                     self.text = svg.text;
                 }

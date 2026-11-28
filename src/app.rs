@@ -445,6 +445,7 @@ struct Editor {
 struct SvgView {
     show_xml: bool,
     complete: bool,
+    image: Arc<crate::viewer::SvgImage>,
 }
 struct PdfState {
     bytes: crate::viewer::PdfBytes,
@@ -1246,6 +1247,7 @@ impl Commander {
                             svg = Some(SvgView {
                                 show_xml: false,
                                 complete: source.complete,
+                                image: source.image,
                             });
                             source.text
                         });

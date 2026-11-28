@@ -118,7 +118,12 @@ impl From<Content> for Loaded {
 pub(crate) struct SvgSource {
     pub text: String,
     pub complete: bool,
+    pub image: Arc<SvgImage>,
 }
+
+pub(crate) const SVG_RASTER_LIMIT: u32 = 4096;
+
+pub(crate) struct SvgImage(usvg::Tree);
 
 /// How [`load_as`] should interpret the selected file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -218,7 +223,9 @@ fn decode_image(bytes: &[u8], preview_edge: Option<u32>) -> Result<Loaded> {
         if let Some(text) = encoding.decode_without_bom_handling_and_without_replacement(bytes)
             && text.trim_start().starts_with('<')
         {
-            let image = render_svg(&text, preview_edge)?;
+            let svg = Arc::new(parse_svg(&text)?);
+            let edge = preview_edge.map_or_else(|| svg.display_edge(), |edge| edge as f32);
+            let image = svg.render(edge)?;
             let limit = if preview_edge.is_some() {
                 crate::source_view::PREVIEW_LIMIT
             } else {
@@ -230,6 +237,7 @@ fn decode_image(bytes: &[u8], preview_edge: Option<u32>) -> Result<Loaded> {
                 svg: Some(SvgSource {
                     text: text[..end].to_owned(),
                     complete: end == text.len(),
+                    image: svg,
                 }),
             });
         }
@@ -253,7 +261,7 @@ fn decode_image(bytes: &[u8], preview_edge: Option<u32>) -> Result<Loaded> {
     .into())
 }
 
-fn render_svg(text: &str, preview_edge: Option<u32>) -> Result<RasterImage> {
+fn parse_svg(text: &str) -> Result<SvgImage> {
     static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
         let mut fonts = usvg::fontdb::Database::new();
         fonts.load_system_fonts();
@@ -278,26 +286,46 @@ fn render_svg(text: &str, preview_edge: Option<u32>) -> Result<RasterImage> {
         },
         ..Default::default()
     };
-    let tree = usvg::Tree::from_str(text, &options).context("Cannot read SVG")?;
-    let size = tree.size();
-    let edge = size.width().max(size.height());
-    // Rasterize even small icons at preview resolution for a sharp fit in the pane.
-    // The full viewer uses the SVG's own dimensions, up to a bounded raster size.
-    let target = preview_edge.map_or(edge.min(4096.0), |edge| edge as f32);
-    let scale = target / edge;
-    anyhow::ensure!(scale.is_finite(), "Invalid SVG scale");
-    let width = (size.width() * scale).round().max(1.0) as u32;
-    let height = (size.height() * scale).round().max(1.0) as u32;
-    let mut pixmap = tiny_skia::Pixmap::new(width, height).context("Invalid SVG raster size")?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
-    Ok(RasterImage::from_rgba_premultiplied(
-        [width as usize, height as usize],
-        pixmap.data(),
-    ))
+    usvg::Tree::from_str(text, &options)
+        .map(SvgImage)
+        .context("Cannot read SVG")
+}
+
+impl SvgImage {
+    pub(crate) fn size(&self) -> [f32; 2] {
+        let size = self.0.size();
+        [size.width(), size.height()]
+    }
+
+    pub(crate) fn display_size(&self) -> [f32; 2] {
+        let [width, height] = self.size();
+        let scale = (SVG_RASTER_LIMIT as f32 / width.max(height)).min(1.0);
+        [(width * scale).max(1.0), (height * scale).max(1.0)]
+    }
+
+    fn display_edge(&self) -> f32 {
+        let [width, height] = self.display_size();
+        width.max(height)
+    }
+
+    pub(crate) fn render(&self, edge: f32) -> Result<RasterImage> {
+        let [width, height] = self.size();
+        let scale = edge.clamp(1.0, SVG_RASTER_LIMIT as f32) / width.max(height);
+        anyhow::ensure!(scale.is_finite(), "Invalid SVG scale");
+        let width = (width * scale).round().max(1.0) as u32;
+        let height = (height * scale).round().max(1.0) as u32;
+        let mut pixmap =
+            tiny_skia::Pixmap::new(width, height).context("Invalid SVG raster size")?;
+        resvg::render(
+            &self.0,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        Ok(RasterImage::from_rgba_premultiplied(
+            [width as usize, height as usize],
+            pixmap.data(),
+        ))
+    }
 }
 
 /// Opens the entry at `path` using the requested viewer mode.

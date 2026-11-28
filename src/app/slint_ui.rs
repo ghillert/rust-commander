@@ -20,6 +20,7 @@ mod parity;
 mod preview_native;
 mod security;
 mod source_views;
+mod svg_images;
 mod viewer_native;
 pub(in crate::app) mod viewer_tools;
 mod windows;
@@ -115,9 +116,11 @@ pub(super) struct Adapter {
     invalid_fields: std::collections::BTreeMap<String, (String, String)>,
     quit_confirmation: Option<windows::QuitConfirmation>,
     last_terminal: String,
-    viewer_stamp: Option<(String, usize)>,
+    viewer_stamp: Option<(u64, u64, usize)>,
     pdf_marks_stamp: Option<(u64, u64, Option<std::ops::Range<usize>>)>,
     preview_stamp: Option<String>,
+    viewer_svg_raster: svg_images::Cache,
+    preview_svg_raster: svg_images::Cache,
     viewer_source_cache: source_views::Cache,
     preview_source_cache: source_views::Cache,
     native_viewer: viewer_native::Host,
@@ -322,6 +325,8 @@ impl Adapter {
             viewer_stamp: None,
             pdf_marks_stamp: None,
             preview_stamp: None,
+            viewer_svg_raster: Default::default(),
+            preview_svg_raster: Default::default(),
             viewer_source_cache: Default::default(),
             preview_source_cache: Default::default(),
             native_viewer: Default::default(),
@@ -685,6 +690,13 @@ impl Adapter {
             || native_form
             || self.native_viewer.has_events()
             || self.native_preview.has_click()
+            || self
+                .viewer_svg_raster
+                .needs_render(svg_images::Request::viewer(self.app.editor.as_ref(), ui))
+            || (self.app.preferences.preview
+                && self
+                    .preview_svg_raster
+                    .needs_render(svg_images::Request::preview(&self.app.preview, ui)))
             || self.icons_need_update(ui)
             || self.metadata_revision != crate::metadata::names_revision()
             || self.extra.window_request.is_some()
@@ -2011,12 +2023,23 @@ impl Adapter {
                     .into(),
             );
             let stamp = (
-                format!("{}:{}", editor.title, editor.image_revision),
+                editor.navigation.id,
+                editor.image_revision,
                 editor.pdf.as_ref().map(|pdf| pdf.page).unwrap_or(0),
             );
             if self.viewer_stamp.as_ref() != Some(&stamp) {
-                if opening || editor.svg.is_none() {
+                if editor.svg.is_none()
+                    || self
+                        .viewer_stamp
+                        .as_ref()
+                        .is_none_or(|old| old.0 != editor.navigation.id)
+                {
                     ui.set_viewer_zoom(editor.zoom);
+                }
+                if let Some(svg) = &editor.svg {
+                    let [width, height] = svg.image.display_size();
+                    ui.set_viewer_svg_width(width);
+                    ui.set_viewer_svg_height(height);
                 }
                 ui.set_viewer_image(
                     if editor.shows_svg_xml()
@@ -2034,6 +2057,12 @@ impl Adapter {
             ui.set_viewer_svg_xml(false);
             self.viewer_stamp = None;
             self.pdf_marks_stamp = None;
+        }
+        if let Some(image) = self.viewer_svg_raster.update(
+            svg_images::Request::viewer(self.app.editor.as_ref(), ui),
+            &self.ctx,
+        ) {
+            ui.set_viewer_image(image);
         }
         if let Some(selection) = self
             .app
@@ -2054,7 +2083,7 @@ impl Adapter {
         );
         ui.set_preview_visible(self.app.preferences.preview);
         ui.set_preview_video(self.app.preview.is_video());
-        ui.set_preview_svg(self.app.preview.svg);
+        ui.set_preview_svg(self.app.preview.svg.is_some());
         ui.set_preview_svg_xml(self.app.preview.svg_xml);
         let image_target = self.app.preview.image_target();
         ui.set_preview_image_file(self.app.preferences.preview && image_target.is_some());
@@ -2073,7 +2102,7 @@ impl Adapter {
                     .into(),
             );
             ui.set_preview_text(
-                if !self.app.preview.svg || self.app.preview.svg_xml {
+                if self.app.preview.svg.is_none() || self.app.preview.svg_xml {
                     self.app
                         .preview
                         .presentation
@@ -2105,6 +2134,15 @@ impl Adapter {
                 );
                 self.preview_stamp = stamp;
             }
+            if let Some(image) = self.preview_svg_raster.update(
+                svg_images::Request::preview(&self.app.preview, ui),
+                &self.ctx,
+            ) {
+                ui.set_preview_image(image);
+            }
+        } else {
+            self.preview_stamp = None;
+            self.preview_svg_raster = Default::default();
         }
         let target = self
             .app
@@ -2999,7 +3037,7 @@ fn wire(ui: &CommanderWindow, state: Rc<RefCell<Adapter>>) {
         a.app.preview.presentation.select(&label);
     });
     callback!(on_toggle_preview_svg, |a, w| {
-        if a.app.preferences.preview && a.app.preview.svg {
+        if a.app.preferences.preview && a.app.preview.svg.is_some() {
             a.app.preview.svg_xml = !a.app.preview.svg_xml;
         }
     });

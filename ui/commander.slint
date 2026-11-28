@@ -554,6 +554,8 @@ export component CommanderWindow inherits Window {
     callback open-preview-image();
     in property <bool> preview-svg;
     in property <bool> preview-svg-xml;
+    out property <float> preview-picture-width: preview-picture.width / 1px;
+    out property <float> preview-picture-height: preview-picture.height / 1px;
     callback toggle-preview-svg();
     in property <bool> preview-source;
     in property <string> source-font-family: "monospace";
@@ -715,6 +717,9 @@ export component CommanderWindow inherits Window {
     in property <image> viewer-image;
     in property <bool> viewer-svg;
     in property <bool> viewer-svg-xml;
+    in property <float> viewer-svg-width;
+    in property <float> viewer-svg-height;
+    out property <float> viewer-picture-edge: max(viewer-page.width, viewer-page.height) / 1px;
     in property <bool> viewer-editable;
     in property <bool> viewer-source;
     in property <bool> viewer-source-active;
@@ -1126,7 +1131,7 @@ export component CommanderWindow inherits Window {
                         clicked => {root.toggle-preview-svg();}
                     }
                     if root.preview-source: DialogChoice {accessible-label:"Preview source view";model:root.preview-source-modes;current-value <=> root.preview-source-mode;selected(value)=>{root.preview-source-mode-selected(value);}}
-                    Image { source: root.preview-image; image-fit: contain; height: self.source.height > 0 ? 200px : 0px; }
+                    preview-picture := Image { source: root.preview-image; image-fit: contain; height: self.source.height > 0 ? 200px : 0px; }
                     Button { text: Words.translate("Open full view",Words.version); accessible-label: Words.translate("Open image in full view",Words.version);
                         visible: root.preview-image-file && !root.preview-native; height: self.visible ? 32px : 0px; vertical-stretch: 0;
                         enabled: root.preview-can-open;
@@ -1458,8 +1463,8 @@ export component CommanderWindow inherits Window {
                         accessible-role:image;
                         x: max(0px, (image-scroll.visible-width - self.width) / 2);
                         y: 0px;
-                        width: root.viewer-fit-width ? image-scroll.visible-width : root.viewer-image.width * root.viewer-zoom * 1px;
-                        height: self.width * root.viewer-image.height / max(1, root.viewer-image.width);
+                        width: root.viewer-fit-width ? image-scroll.visible-width : (root.viewer-svg ? root.viewer-svg-width : root.viewer-image.width) * root.viewer-zoom * 1px;
+                        height: self.width * (root.viewer-svg ? root.viewer-svg-height / max(1, root.viewer-svg-width) : root.viewer-image.height / max(1, root.viewer-image.width));
                         Image {source:root.viewer-image;width:parent.width;height:parent.height;}
                         for mark in root.viewer-pdf-marks: Rectangle {
                             x:mark.x * parent.width;y:mark.y * parent.height;width:mark.width * parent.width;height:mark.height * parent.height;

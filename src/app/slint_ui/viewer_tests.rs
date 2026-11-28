@@ -60,6 +60,25 @@ fn wait(state: &Rc<RefCell<Adapter>>, ui: &CommanderWindow) {
     }
     panic!("Viewer worker did not finish");
 }
+
+fn wait_for_svg_image(
+    state: &Rc<RefCell<Adapter>>,
+    ui: &CommanderWindow,
+    get_image: impl Fn(&CommanderWindow) -> slint::Image,
+    width: u32,
+    height: u32,
+) -> slint::Image {
+    for _ in 0..1500 {
+        state.borrow_mut().sync(ui);
+        let image = get_image(ui);
+        let size = image.size();
+        if (size.width, size.height) == (width, height) {
+            return image;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("SVG did not render at {width} × {height}");
+}
 fn open(ui: &CommanderWindow, mode: &str) {
     ui.invoke_action("OpenAs".into());
     assert_eq!(ui.get_dialog_title(), "Open As");
@@ -794,6 +813,7 @@ fn image_preview_opens_the_displayed_file_in_the_full_viewer() {
 fn svg_preview_opens_full_view_and_edit_opens_the_source() {
     let source = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 20">
         <rect width="16" height="20" fill="rgb(20,40,60)" fill-opacity="0.5"/>
+        <rect x="25.25" y="5" width="0.25" height="10" fill="red"/>
     </svg>"#;
     let (_root, ui, state, path) = setup("preview.SVG", source.as_bytes());
     let entry = filesystem::entry_from_path(&path).unwrap();
@@ -814,10 +834,25 @@ fn svg_preview_opens_full_view_and_edit_opens_the_source() {
         drop(a);
         std::thread::sleep(Duration::from_millis(5));
     }
-    let preview = ui.get_preview_image().to_rgba8().unwrap();
-    assert_eq!((preview.width(), preview.height()), (800, 500));
+    let preview_width = ui
+        .get_preview_picture_width()
+        .min(ui.get_preview_picture_height() * 1.6)
+        .round() as u32;
+    let preview_height = (preview_width as f32 / 1.6).round() as u32;
+    let preview = wait_for_svg_image(
+        &state,
+        &ui,
+        CommanderWindow::get_preview_image,
+        preview_width,
+        preview_height,
+    )
+    .to_rgba8()
+    .unwrap();
     assert_eq!(preview.as_bytes()[..4], [20, 40, 60, 128]);
-    assert_eq!(preview.as_bytes()[799 * 4..800 * 4], [0; 4]);
+    assert_eq!(
+        preview.as_slice()[preview_width as usize - 1],
+        slint::Rgba8Pixel::default()
+    );
 
     assert!(ui.get_preview_svg());
     ui.invoke_toggle_preview_svg();
@@ -843,7 +878,13 @@ fn svg_preview_opens_full_view_and_edit_opens_the_source() {
     ui.invoke_toggle_preview_svg();
     assert!(!ui.get_preview_svg_xml());
     assert!(!ui.get_preview_source());
-    assert_eq!(ui.get_preview_image().size().width, 800);
+    wait_for_svg_image(
+        &state,
+        &ui,
+        CommanderWindow::get_preview_image,
+        preview_width,
+        preview_height,
+    );
 
     ui.invoke_toggle_preview_svg();
     ElementHandle::find_by_accessible_label(&ui, "Open image in full view")
@@ -857,6 +898,18 @@ fn svg_preview_opens_full_view_and_edit_opens_the_source() {
 
     assert!(ui.get_viewer_svg());
     ui.set_viewer_zoom(2.0);
+    wait_for_svg_image(&state, &ui, CommanderWindow::get_viewer_image, 64, 40);
+    // A quarter-unit stroke fills a whole physical pixel at 2× zoom on a 2× display.
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+    let zoomed = wait_for_svg_image(&state, &ui, CommanderWindow::get_viewer_image, 128, 80)
+        .to_rgba8()
+        .unwrap();
+    assert_eq!(
+        &zoomed.as_bytes()[(32 * 128 + 101) * 4..(32 * 128 + 102) * 4],
+        &[255, 0, 0, 255]
+    );
+    assert_eq!(ui.get_viewer_picture_edge(), 64.0);
     ui.invoke_viewer_action("toggle-svg-view".into());
     wait(&state, &ui);
     assert!(ui.get_viewer_svg_xml());
@@ -877,8 +930,19 @@ fn svg_preview_opens_full_view_and_edit_opens_the_source() {
     assert!(!ui.get_viewer_svg_xml());
     assert!(!ui.get_viewer_source());
     assert!(!ui.get_viewer_find_visible());
-    assert_eq!(ui.get_viewer_image().size().width, 32);
     assert_eq!(ui.get_viewer_zoom(), 2.0);
+    wait_for_svg_image(&state, &ui, CommanderWindow::get_viewer_image, 128, 80);
+
+    ui.invoke_viewer_action("fit-width".into());
+    let fit_width = (ui.get_viewer_picture_edge() * 2.0).round() as u32;
+    assert!(fit_width > 128);
+    wait_for_svg_image(
+        &state,
+        &ui,
+        CommanderWindow::get_viewer_image,
+        fit_width,
+        (fit_width as f32 / 1.6).round() as u32,
+    );
 
     ui.invoke_viewer_action("close".into());
     // The fixture starts its first listing before creating the SVG.
