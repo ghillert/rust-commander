@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 
 
@@ -43,7 +44,7 @@ def main():
                 args.case or ["files", "pdf", "source", "pretty", "source-selected", "source-dark", "source-contrast", "preview"]):
             source.write_bytes(original.encode())
             (config / "settings.json").write_text(json.dumps({"preferences": {
-                "directory_tree": True, "preview": case == "preview",
+                "directory_tree": case != "native-edit", "preview": case == "preview",
                 "contrast": "High" if case == "source-contrast" else "System",
                 "color_scheme": "Dark" if case == "source-dark" else "Light"}}), encoding="utf-8")
             tag = f"{renderer}-{case}" + (f"-scale{scale:g}" if scale != 1 else "")
@@ -83,10 +84,19 @@ def main():
                              native(4300, "key", "Escape"), check(4500, tools=False, dirty=False)]
                 else:
                     edited = original.replace('"enabled": true', '"enabled": false')
-                    steps = [[750, "click", str(source)], [1000, "action", "Edit"],
-                             [1150, "viewer-edit", edited], native(1300, "mode", "Pretty view"),
-                             check(1500, native=True, mode="Pretty view", dirty=True),
-                             native(1650, "save"), check(2400, dirty=False)]
+                    steps = [[750, "click", str(source)], [1000, "action", "Edit"]]
+                    if sys.platform == "darwin":
+                        steps += [native(1400, "document-click"), native(1800, "assert-document-focus"),
+                                  native(2000, "key", "X"), check(2400, dirty=True),
+                                  native(2550, "key", "Command+Z"), check(2950, dirty=False),
+                                  native(3100, "key", "Command+Shift+Z"), check(3500, dirty=True),
+                                  native(3650, "edit-menu", "Undo"), check(4050, dirty=False),
+                                  native(4200, "edit-menu", "Redo"), check(4600, dirty=True)]
+                    last = steps[-1][0]
+                    steps += [[last + 150, "viewer-edit", edited], native(last + 300, "mode", "Pretty view"),
+                              check(last + 650, native=True, mode="Pretty view", dirty=True),
+                              native(last + 800, "save"), [last + 1100, "wait-operation", ""],
+                              check(last + 1200, dirty=False)]
                 env["RUST_COMMANDER_SCREENSHOT_SEQUENCE"] = json.dumps(steps)
             elif case.startswith("source") or case == "pretty":
                 env["RUST_COMMANDER_SCREENSHOT_ACTION"] = "Open:" + str(source)

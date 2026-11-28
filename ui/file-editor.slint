@@ -1,0 +1,74 @@
+import { ScrollView } from "std-widgets.slint";
+import { Chrome } from "chrome.slint";
+
+export component FileEditor inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> font-family <=> input.font-family;
+    in property <bool> read-only <=> input.read-only;
+    in property <string> label;
+    out property <bool> has-focus: input.has-focus;
+    callback edited();
+
+    forward-focus: input;
+    background: Chrome.pane;
+    border-color: Chrome.separator;
+    border-width: 1px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+
+    public function set-selection-offsets(start: int, end: int) { input.set-selection-offsets(start, end); }
+    public function select-all() { input.select-all(); }
+    public function copy() { input.copy(); }
+    public function cut() { if !root.read-only { input.cut(); } }
+    public function paste() { if !root.read-only { input.paste(); } }
+    public function undo() { if !root.read-only { input.undo(); } }
+    public function redo() { if !root.read-only { input.redo(); } }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: @tr("Undo"); enabled: !root.read-only; activated => { root.undo(); } }
+            MenuItem { title: @tr("Redo"); enabled: !root.read-only; activated => { root.redo(); } }
+            MenuSeparator {}
+            MenuItem { title: @tr("Cut"); enabled: !root.read-only && root.text != ""; activated => { root.cut(); } }
+            MenuItem { title: @tr("Copy"); enabled: root.text != ""; activated => { root.copy(); } }
+            MenuItem { title: @tr("Paste"); enabled: !root.read-only; activated => { root.paste(); } }
+            MenuItem { title: @tr("Select All"); enabled: root.text != ""; activated => { root.select-all(); } }
+        }
+
+        scroll := ScrollView {
+            x: 8px; y: 8px;
+            width: max(0px, parent.width - 16px);
+            height: max(0px, parent.height - 16px);
+            content-width: max(self.visible-width, input.preferred-width);
+            content-height: max(self.visible-height, input.preferred-height);
+
+            input := TextInput {
+                x: 0px; y: 0px;
+                width: scroll.content-width;
+                height: scroll.content-height;
+                single-line: false;
+                wrap: no-wrap;
+                vertical-alignment: top;
+                page-height: scroll.visible-height;
+                color: Chrome.foreground;
+                selection-background-color: Chrome.selection;
+                selection-foreground-color: Chrome.selection-text;
+                accessible-label: root.label;
+                edited => { root.edited(); }
+                cursor-position-changed(position) => {
+                    let line-height = self.font-metrics.ascent - self.font-metrics.descent;
+                    if position.x + scroll.content-x < 0px {
+                        scroll.content-x = -position.x;
+                    } else if position.x + scroll.content-x > scroll.visible-width - 8px {
+                        scroll.content-x = min(0px, scroll.visible-width - position.x - 8px);
+                    }
+                    if position.y + scroll.content-y < 0px {
+                        scroll.content-y = -position.y;
+                    } else if position.y + scroll.content-y + line-height > scroll.visible-height {
+                        scroll.content-y = min(0px, scroll.visible-height - position.y - line-height);
+                    }
+                }
+            }
+        }
+    }
+}

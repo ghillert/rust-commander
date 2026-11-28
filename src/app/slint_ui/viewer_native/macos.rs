@@ -3,8 +3,8 @@
 use super::*;
 use objc2::{
     ClassType, DefinedClass, MainThreadOnly, define_class, msg_send,
-    rc::Retained,
-    runtime::{AnyObject, ProtocolObject},
+    rc::{Retained, Weak},
+    runtime::{AnyObject, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::*;
@@ -43,6 +43,88 @@ impl Overlay {
         unsafe { msg_send![super(this),initWithFrame:rect([0.0;4])] }
     }
 }
+
+struct EditorResponderState {
+    ui: slint::Weak<CommanderWindow>,
+    view: Weak<NSView>,
+}
+
+enum EditorAction {
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+}
+
+define_class!(
+    // SAFETY: AppKit calls the responder and its actions on the main thread.
+    #[unsafe(super = NSResponder)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RustCommanderEditorResponder"]
+    #[ivars = EditorResponderState]
+    struct EditorResponder;
+
+    impl EditorResponder {
+        #[unsafe(method(respondsToSelector:))]
+        fn responds_to_selector(&self, action: Sel) -> bool {
+            if [sel!(copy:), sel!(cut:), sel!(paste:), sel!(undo:), sel!(redo:)].contains(&action) {
+                self.focused_editor().is_some()
+            } else {
+                unsafe { msg_send![super(self), respondsToSelector: action] }
+            }
+        }
+        #[unsafe(method(copy:))]
+        fn copy(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditorAction::Copy);
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditorAction::Cut);
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditorAction::Paste);
+        }
+
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditorAction::Undo);
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            self.edit(EditorAction::Redo);
+        }
+    }
+);
+
+impl EditorResponder {
+    fn edit(&self, action: EditorAction) -> bool {
+        let Some(ui) = self.focused_editor() else {
+            return false;
+        };
+        match action {
+            EditorAction::Copy => ui.invoke_copy_viewer(),
+            EditorAction::Cut => ui.invoke_cut_viewer(),
+            EditorAction::Paste => return ui.invoke_paste_viewer(),
+            EditorAction::Undo => ui.invoke_undo_viewer(false),
+            EditorAction::Redo => ui.invoke_undo_viewer(true),
+        }
+        true
+    }
+
+    fn focused_editor(&self) -> Option<CommanderWindow> {
+        let ui = self.ivars().ui.upgrade()?;
+        let view = self.ivars().view.load()?;
+        let responder = view.window()?.firstResponder()?;
+        (ui.get_viewer_editor_focused() && std::ptr::eq(&*responder, &*view as &NSResponder))
+            .then_some(ui)
+    }
+}
+
 enum Widget {
     Button(Retained<NSButton>),
     Text(Retained<NSTextField>),
@@ -155,6 +237,8 @@ pub(super) struct Platform {
     body: Retained<Overlay>,
     _controller: Retained<NSViewController>,
     monitor: Option<Retained<AnyObject>>,
+    editor_responder: Retained<EditorResponder>,
+    next_responder: Option<Retained<NSResponder>>,
     shortcuts: Rc<RefCell<Vec<crate::preferences::Shortcut>>>,
     find_focus: i32,
     document_focus: i32,
@@ -186,6 +270,19 @@ impl Platform {
         let shortcuts = Rc::new(RefCell::new(vec![]));
         let keys = shortcuts.clone();
         let viewer_ui = ui.as_weak();
+        let responder = EditorResponder::alloc(mtm).set_ivars(EditorResponderState {
+            ui: ui.as_weak(),
+            view: Weak::new(&parent),
+        });
+        let editor_responder: Retained<EditorResponder> =
+            unsafe { msg_send![super(responder), init] };
+        // SAFETY: Platform keeps the responder alive and restores the chain on drop.
+        let next_responder = unsafe { parent.nextResponder() };
+        unsafe {
+            editor_responder.setNextResponder(next_responder.as_deref());
+            parent.setNextResponder(Some(&editor_responder));
+        }
+        let editor_keys = editor_responder.clone();
         let native_parent = parent.clone();
         let dispatch = target.clone();
         let number = window.windowNumber();
@@ -213,25 +310,24 @@ impl Platform {
                             .unwrap_or_default()
                             .into()
                     };
-                    // AppKit handles Command-V before winit can forward it to Slint.
-                    // Leave native text fields in the AppKit responder chain.
+                    // AppKit handles these menu equivalents before keys reach Slint.
                     if event_window == number
                         && key.modifiers.control
                         && !flags.intersects(
-                            NSEventModifierFlags::Shift
-                                | NSEventModifierFlags::Option
-                                | NSEventModifierFlags::Control,
+                            NSEventModifierFlags::Option | NSEventModifierFlags::Control,
                         )
-                        && key.text.eq_ignore_ascii_case("v")
-                        && native_parent
-                            .window()
-                            .and_then(|w| w.firstResponder())
-                            .is_some_and(|r| std::ptr::eq(&*r, &*native_parent as &NSResponder))
-                        && viewer_ui
-                            .upgrade()
-                            .is_some_and(|ui| ui.invoke_paste_viewer())
                     {
-                        return std::ptr::null_mut();
+                        let action = match (key.text.as_str(), key.modifiers.shift) {
+                            ("c" | "C", false) => Some(EditorAction::Copy),
+                            ("x" | "X", false) => Some(EditorAction::Cut),
+                            ("v" | "V", false) => Some(EditorAction::Paste),
+                            ("z" | "Z", false) => Some(EditorAction::Undo),
+                            ("z" | "Z", true) => Some(EditorAction::Redo),
+                            _ => None,
+                        };
+                        if action.is_some_and(|action| editor_keys.edit(action)) {
+                            return std::ptr::null_mut();
+                        }
                     }
                     if event.keyCode() == 48
                         && event_window == number
@@ -279,6 +375,8 @@ impl Platform {
             body,
             _controller: controller,
             monitor,
+            editor_responder,
+            next_responder,
             shortcuts,
             find_focus: ui.get_viewer_native_find_focus(),
             document_focus: ui.get_viewer_native_document_focus(),
@@ -614,6 +712,34 @@ impl Platform {
             );
             return;
         }
+        if id == "edit-menu" {
+            let action = match value {
+                "Undo" => sel!(undo:),
+                "Redo" => sel!(redo:),
+                _ => panic!("Unknown Edit menu action"),
+            };
+            let mtm = self.target.mtm();
+            // Edit callbacks borrow the viewer state, so dispatch after the smoke borrow ends.
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                let main_menu = NSApplication::sharedApplication(mtm).mainMenu().unwrap();
+                let (menu, index) = main_menu
+                    .itemArray()
+                    .iter()
+                    .filter_map(|item| item.submenu())
+                    .find_map(|menu| {
+                        let index = menu
+                            .itemArray()
+                            .iter()
+                            .position(|item| item.action() == Some(action))?;
+                        Some((menu, index as isize))
+                    })
+                    .expect("Missing Edit menu action");
+                menu.update();
+                assert!(menu.itemAtIndex(index).unwrap().isEnabled());
+                menu.performActionForItemAtIndex(index);
+            });
+            return;
+        }
         if id == "document-click" {
             let y = self
                 .target
@@ -639,6 +765,12 @@ impl Platform {
                 "Escape" => ("\u{1b}", 53, NSEventModifierFlags::empty()),
                 "Return" => ("\r", 36, NSEventModifierFlags::empty()),
                 "X" => ("x", 7, NSEventModifierFlags::empty()),
+                "Command+Z" => ("z", 6, NSEventModifierFlags::Command),
+                "Command+Shift+Z" => (
+                    "Z",
+                    6,
+                    NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+                ),
                 _ => ("f", 3, NSEventModifierFlags::Command),
             };
             let chars = NSString::from_str(chars);
@@ -755,6 +887,13 @@ impl Drop for Platform {
         if let Some(monitor) = self.monitor.take() {
             unsafe {
                 NSEvent::removeMonitor(&monitor);
+            }
+        }
+        unsafe {
+            if self.parent.nextResponder().is_some_and(|responder| {
+                std::ptr::eq(&*responder, &*self.editor_responder as &NSResponder)
+            }) {
+                self.parent.setNextResponder(self.next_responder.as_deref());
             }
         }
         self.popup.close();

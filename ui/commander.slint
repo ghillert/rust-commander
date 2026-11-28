@@ -13,6 +13,7 @@ import { Command, FormField, FormRow, FormPage } from "form-types.slint";
 export { Command, FormField, FormRow, FormPage } from "form-types.slint";
 import { SettingsView } from "settings.slint";
 import { SourceView, SourceLineGroup } from "source-view.slint";
+import { FileEditor } from "file-editor.slint";
 export { SourceLine } from "source-view.slint";
 export struct MenuEntry {id:string,title:string,shortcut:string,enabled:bool,checkable:bool,checked:bool,separator:bool,offset:int}
 export struct TreeRow { index:int, title:string, depth:int, expanded:bool, selected:bool, detail:string }
@@ -649,6 +650,7 @@ export component CommanderWindow inherits Window {
     out property <float> viewer-window-width: root.width / 1px;
     out property <float> viewer-window-height: root.height / 1px;
     out property <bool> viewer-document-focused: !root.viewer-locked && root.viewer-image.width==0 && (root.viewer-source-active?viewer-source-view.has-focus:viewer-contents.has-focus);
+    out property <bool> viewer-editor-focused: root.viewer-visible && root.viewer-editable && !root.viewer-confirm-close && viewer-contents.has-focus;
     private property <string> viewer-password;
     private property <string> viewer-jump;
     private property <string> viewer-hex-query;
@@ -688,12 +690,20 @@ export component CommanderWindow inherits Window {
         root.viewer-action((root.viewer-pdf-document ? "pdf-find:" : "find:") + root.viewer-query);
     }
     public function copy-viewer() {if root.viewer-source-active {viewer-source-view.copy();}else if root.viewer-pdf-text || !root.viewer-pdf-document {viewer-contents.copy();} else {root.viewer-action("pdf-copy");}}
+    public function cut-viewer() {
+        if root.viewer-editor-focused { viewer-contents.cut(); }
+    }
     public function paste-viewer() -> bool {
-        if !root.viewer-visible || !root.viewer-editable || root.viewer-confirm-close || !viewer-contents.has-focus {
+        if !root.viewer-editor-focused {
             return false;
         }
         viewer-contents.paste();
         return true;
+    }
+    public function undo-viewer(redo: bool) {
+        if root.viewer-editor-focused {
+            if redo { viewer-contents.redo(); } else { viewer-contents.undo(); }
+        }
     }
     public function select-all-viewer() {if root.viewer-source-active {viewer-source-view.select-all();}else if root.viewer-pdf-text || !root.viewer-pdf-document {viewer-contents.select-all();} else {root.viewer-action("pdf-select-all");}}
 
@@ -1471,11 +1481,11 @@ export component CommanderWindow inherits Window {
                     to-layout:root.viewer-source-to-layout;to-source:root.viewer-source-to-source;
                     label:Words.translate("File contents",Words.version);
                 }
-                viewer-contents := TextEdit {
+                viewer-contents := FileEditor {
                     visible:root.viewer-image.width == 0 && !root.viewer-source-active;max-height:self.visible?100000px:0px;min-height:0px;
                     init => { self.focus(); }
-                    accessible-label: Words.translate("File contents",Words.version);
-                    text <=> root.viewer-text; read-only: !root.viewer-editable; font-family: root.source-font-family;wrap:no-wrap;
+                    label: Words.translate("File contents",Words.version);
+                    text <=> root.viewer-text; read-only: !root.viewer-editable || root.viewer-confirm-close; font-family: root.source-font-family;
                     edited => { root.viewer-edit(root.viewer-text); }
                 }
                 if root.viewer-image.width > 0: Rectangle {

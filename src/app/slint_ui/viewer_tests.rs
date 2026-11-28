@@ -461,6 +461,89 @@ fn viewer_paste_replaces_the_selection_only_in_the_focused_editor() {
 }
 
 #[test]
+fn editor_context_menu_undo_and_redo_update_the_document() {
+    use super::context_menus::{element, open, press};
+    use slint::platform::PointerEventButton::Left;
+
+    let (_root, ui, state, path) = setup("undo.txt", b"original");
+    ui.invoke_clicked_file(0, path_id(&path).into());
+    ui.invoke_action("Edit".into());
+    wait(&state, &ui);
+    ui.invoke_select_viewer(0, 0);
+    press(&ui, "x");
+    assert_eq!(ui.get_viewer_text(), "xoriginal");
+    assert!(ui.get_viewer_dirty());
+
+    for (action, expected, dirty) in [("Undo", "original", false), ("Redo", "xoriginal", true)] {
+        open(&ui, "File contents");
+        element(&ui, action).mock_single_click(Left);
+        assert_eq!(ui.get_viewer_text(), expected);
+        assert_eq!(ui.get_viewer_dirty(), dirty);
+    }
+    assert_eq!(std::fs::read(path).unwrap(), b"original");
+}
+
+#[test]
+fn editor_keyboard_shortcuts_round_trip_clipboard_and_history() {
+    use super::context_menus::press;
+    use slint::platform::{Key, WindowEvent};
+
+    let shortcut = |ui: &CommanderWindow, key: &str, shift: bool| {
+        let modifiers = [Key::Control, Key::Shift];
+        let modifiers = &modifiers[..if shift { 2 } else { 1 }];
+        for &modifier in modifiers {
+            ui.window().dispatch_event(WindowEvent::KeyPressed {
+                text: modifier.into(),
+            });
+        }
+        press(ui, key);
+        for &modifier in modifiers.iter().rev() {
+            ui.window().dispatch_event(WindowEvent::KeyReleased {
+                text: modifier.into(),
+            });
+        }
+    };
+
+    let original = "café 雪 | tail";
+    let copied = "café 雪";
+    let pasted = format!("{original}{copied}");
+    let (_root, ui, state, path) = setup("clipboard.txt", original.as_bytes());
+    ui.invoke_clicked_file(0, path_id(&path).into());
+    ui.invoke_action("Edit".into());
+    wait(&state, &ui);
+    let probe = SourceClipboardProbe::new().unwrap();
+
+    ui.invoke_select_viewer(0, copied.len() as i32);
+    shortcut(&ui, "c", false);
+    probe.invoke_paste();
+    assert_eq!(probe.get_text(), copied);
+
+    let end = original.len() as i32;
+    ui.invoke_select_viewer(end, end);
+    shortcut(&ui, "v", false);
+    assert_eq!(ui.get_viewer_text(), pasted.as_str());
+    shortcut(&ui, "z", false);
+    assert_eq!(ui.get_viewer_text(), original);
+    let redo = if cfg!(windows) {
+        ("y", false)
+    } else {
+        ("z", true)
+    };
+    shortcut(&ui, redo.0, redo.1);
+    assert_eq!(ui.get_viewer_text(), pasted.as_str());
+
+    probe.set_text("different clipboard contents".into());
+    probe.invoke_copy();
+    ui.invoke_select_viewer(end, pasted.len() as i32);
+    shortcut(&ui, "x", false);
+    assert_eq!(ui.get_viewer_text(), original);
+    assert!(!ui.get_viewer_dirty());
+    probe.set_text("".into());
+    probe.invoke_paste();
+    assert_eq!(probe.get_text(), copied);
+}
+
+#[test]
 fn editing_and_saving_never_use_the_pretty_buffer() {
     let original = r#"{"z":1,"z":2}"#;
     let edited = r#"{"z":1,"z":2,"unsaved":true}"#;
