@@ -688,6 +688,13 @@ export component CommanderWindow inherits Window {
         root.viewer-action((root.viewer-pdf-document ? "pdf-find:" : "find:") + root.viewer-query);
     }
     public function copy-viewer() {if root.viewer-source-active {viewer-source-view.copy();}else if root.viewer-pdf-text || !root.viewer-pdf-document {viewer-contents.copy();} else {root.viewer-action("pdf-copy");}}
+    public function paste-viewer() -> bool {
+        if !root.viewer-visible || !root.viewer-editable || root.viewer-confirm-close || !viewer-contents.has-focus {
+            return false;
+        }
+        viewer-contents.paste();
+        return true;
+    }
     public function select-all-viewer() {if root.viewer-source-active {viewer-source-view.select-all();}else if root.viewer-pdf-text || !root.viewer-pdf-document {viewer-contents.select-all();} else {root.viewer-action("pdf-select-all");}}
 
     in property <string> viewer-title;

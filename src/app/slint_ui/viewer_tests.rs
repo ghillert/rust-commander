@@ -5,6 +5,7 @@ slint::slint! {
     export component SourceClipboardProbe inherits Window {
         in-out property <string> text;
         input := TextInput { text <=> root.text; single-line: false; }
+        public function copy() { input.select-all(); input.copy(); }
         public function paste() { input.paste(); }
     }
 }
@@ -425,6 +426,38 @@ fn viewer_tools_are_transient_and_do_not_modify_the_source() {
     assert_eq!(ui.get_viewer_source_mode(), "Highlighted original");
     assert!(!ui.get_viewer_dirty());
     assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn viewer_paste_replaces_the_selection_only_in_the_focused_editor() {
+    let original = "const TEXT: &str = \"old\";\n";
+    let edited = "const TEXT: &str = \"café\n雪\";\n";
+    let (_root, ui, state, path) = setup("paste.rs", original.as_bytes());
+    let clipboard = SourceClipboardProbe::new().unwrap();
+    clipboard.set_text("café\n雪".into());
+    clipboard.invoke_copy();
+
+    ui.invoke_clicked_file(0, path_id(&path).into());
+    ui.invoke_action("Edit".into());
+    wait(&state, &ui);
+    assert!(ui.get_viewer_editable());
+    ui.invoke_focus_viewer_search();
+    assert!(!ui.invoke_paste_viewer());
+    assert_eq!(ui.get_viewer_text(), original);
+
+    ui.invoke_dismiss_viewer_tools();
+    let start = original.find("old").unwrap() as i32;
+    ui.invoke_select_viewer(start, start + 3);
+    assert!(ui.invoke_paste_viewer());
+    assert!(ui.get_viewer_dirty());
+    assert_eq!(ui.get_viewer_text(), edited);
+    assert_eq!(state.borrow().app.editor.as_ref().unwrap().text, edited);
+
+    ui.invoke_viewer_action("source-mode:Highlighted original".into());
+    wait(&state, &ui);
+    assert!(!ui.get_viewer_editable());
+    assert!(!ui.invoke_paste_viewer());
+    assert_eq!(ui.get_viewer_text(), edited);
 }
 
 #[test]

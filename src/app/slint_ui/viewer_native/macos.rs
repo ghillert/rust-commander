@@ -185,7 +185,7 @@ impl Platform {
         popup.setDelegate(Some(ProtocolObject::from_ref(&*target)));
         let shortcuts = Rc::new(RefCell::new(vec![]));
         let keys = shortcuts.clone();
-        let tab_ui = ui.as_weak();
+        let viewer_ui = ui.as_weak();
         let native_parent = parent.clone();
         let dispatch = target.clone();
         let number = window.windowNumber();
@@ -213,11 +213,31 @@ impl Platform {
                             .unwrap_or_default()
                             .into()
                     };
+                    // AppKit handles Command-V before winit can forward it to Slint.
+                    // Leave native text fields in the AppKit responder chain.
+                    if event_window == number
+                        && key.modifiers.control
+                        && !flags.intersects(
+                            NSEventModifierFlags::Shift
+                                | NSEventModifierFlags::Option
+                                | NSEventModifierFlags::Control,
+                        )
+                        && key.text.eq_ignore_ascii_case("v")
+                        && native_parent
+                            .window()
+                            .and_then(|w| w.firstResponder())
+                            .is_some_and(|r| std::ptr::eq(&*r, &*native_parent as &NSResponder))
+                        && viewer_ui
+                            .upgrade()
+                            .is_some_and(|ui| ui.invoke_paste_viewer())
+                    {
+                        return std::ptr::null_mut();
+                    }
                     if event.keyCode() == 48
                         && event_window == number
                         && !key.modifiers.control
                         && !key.modifiers.alt
-                        && tab_ui.upgrade().is_some_and(|ui| {
+                        && viewer_ui.upgrade().is_some_and(|ui| {
                             !ui.get_viewer_editable() && ui.get_viewer_document_focused()
                         })
                         && !intercept(&key, &keys.borrow())
