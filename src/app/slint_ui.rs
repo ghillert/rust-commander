@@ -1,5 +1,6 @@
 //! Slint presentation adapter. File operations and their guards stay in Commander.
 use super::*;
+use crate::native_files::MountedDrive;
 use base64::Engine;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{cell::RefCell, rc::Rc, sync::atomic::AtomicBool};
@@ -54,6 +55,11 @@ struct ListingStamp {
     metadata_revision: u64,
 }
 
+struct DriveOperation {
+    drive: MountedDrive,
+    result: Receiver<anyhow::Result<()>>,
+}
+
 pub(super) struct Adapter {
     app: Commander,
     enhancements: enhancements::State,
@@ -101,10 +107,11 @@ pub(super) struct Adapter {
     dialog_button_cache: Vec<(String, String, bool)>,
     places: Vec<(String, Location)>,
     docker_available: bool,
-    mounted_drives: Vec<(String, PathBuf)>,
-    drive_scan: Option<Receiver<Vec<(String, PathBuf)>>>,
+    mounted_drives: Vec<MountedDrive>,
+    drive_scan: Option<Receiver<Vec<MountedDrive>>>,
     last_drive_scan: Option<std::time::Instant>,
-    place_cache: Vec<(String, String, bool, &'static str, bool)>,
+    drive_operation: Option<DriveOperation>,
+    place_cache: Vec<Place>,
     place_sections_expanded: [bool; 4],
     toolbar_cache: Vec<(String, String, bool)>,
     columns_cache: Vec<(crate::preferences::Column, String, f32)>,
@@ -310,6 +317,7 @@ impl Adapter {
             mounted_drives: Vec::new(),
             drive_scan: None,
             last_drive_scan: None,
+            drive_operation: None,
             place_cache: Vec::new(),
             place_sections_expanded: [true; 4],
             toolbar_cache: Vec::new(),
@@ -495,6 +503,10 @@ impl Adapter {
         if self.blocked() || self.app.exiting {
             return;
         }
+        if let Some(place) = id.strip_prefix("RemoveDrive:") {
+            self.remove_drive(place);
+            return;
+        }
         match name {
             "CancelNavigation" => {
                 self.app
@@ -651,8 +663,98 @@ impl Adapter {
         }
     }
 
+    fn drive_for_place(&self, id: &str) -> Option<&MountedDrive> {
+        let key = id.strip_prefix("drive:")?;
+        self.mounted_drives
+            .iter()
+            .find(|drive| path_id(&drive.path) == key)
+    }
+
+    fn remove_drive(&mut self, id: &str) {
+        if self.blocked() || self.app.exiting || self.drive_operation.is_some() {
+            return;
+        }
+        let Some(drive) = self
+            .drive_for_place(id)
+            .filter(|drive| drive.removal.is_some())
+            .cloned()
+        else {
+            return;
+        };
+        if self.app.job.is_some() {
+            self.app.fail(tr(
+                "Wait for the file operation to finish before removing a device.",
+            ));
+            return;
+        }
+        self.app.status = format!("{} ‘{}’…", tr("Removing device"), drive.name);
+        self.app.status_error = false;
+        let (send, result) = mpsc::channel();
+        self.drive_operation = Some(DriveOperation {
+            drive: drive.clone(),
+            result,
+        });
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(drive.remove());
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_drive_operation(&mut self) -> bool {
+        let Some(operation) = &self.drive_operation else {
+            return false;
+        };
+        let result = match operation.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("Volume removal stopped unexpectedly"))
+            }
+        };
+        let drive = self.drive_operation.take().unwrap().drive;
+        // Discard any scan that may have captured the device before the operation finished.
+        self.drive_scan = None;
+        self.last_drive_scan = None;
+        if let Err(error) = result {
+            self.app.fail(format!(
+                "{} ‘{}’ ({error})",
+                tr("Could not remove device"),
+                drive.name
+            ));
+            return true;
+        }
+
+        self.mounted_drives
+            .retain(|mounted| mounted.path != drive.path);
+        let home = filesystem::home();
+        let fallback = Location::Local(if home.starts_with(&drive.path) {
+            PathBuf::from("/")
+        } else {
+            home
+        });
+        for tab in self.app.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+            match &tab.location {
+                Location::Local(path) | Location::Archive { file: path, .. }
+                    if path.starts_with(&drive.path) =>
+                {
+                    if tab.state.locked.is_some() {
+                        tab.refresh(&self.ctx);
+                    } else {
+                        tab.navigate(fallback.clone(), &self.ctx);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.app.status = format!("{} ‘{}’", tr("Removed device"), drive.name);
+        self.app.status_error = false;
+        true
+    }
+
     fn needs_tick(&mut self, ui: &CommanderWindow) -> bool {
         let repaint = self.ctx.take_repaint();
+        let removal_finished = self.poll_drive_operation();
         let scan_due = self.drive_scan.is_none()
             && self
                 .last_drive_scan
@@ -662,7 +764,7 @@ impl Adapter {
             self.drive_scan = Some(receive);
             self.last_drive_scan = Some(std::time::Instant::now());
             std::thread::spawn(move || {
-                let _ = send.send(crate::native_files::mounted_drives());
+                let _ = send.send(crate::native_files::sidebar_drives());
             });
         }
         let mut drives_changed = false;
@@ -686,6 +788,7 @@ impl Adapter {
         // The infrequent device scan also refreshes system appearance and detects disconnected workers.
         repaint
             || scan_due
+            || removal_finished
             || drives_changed
             || native_form
             || self.native_viewer.has_events()
@@ -1188,12 +1291,8 @@ impl Adapter {
                     crumbs
                         .iter()
                         .map(|(title, _)| Place {
-                            id: Default::default(),
                             title: title.as_str().into(),
-                            detail: Default::default(),
-                            heading: false,
-                            section: Default::default(),
-                            expanded: false,
+                            ..Default::default()
                         })
                         .collect::<Vec<_>>(),
                 ));
@@ -1766,10 +1865,10 @@ impl Adapter {
             self.places
                 .push(("containers".into(), Location::Containers));
         }
-        for (name, path) in &self.mounted_drives {
-            let id = format!("drive:{}", path_id(path));
-            entries.push((id.clone(), name.clone(), false, "devices"));
-            self.places.push((id, Location::Local(path.clone())));
+        for drive in &self.mounted_drives {
+            let id = format!("drive:{}", path_id(&drive.path));
+            entries.push((id.clone(), drive.name.clone(), false, "devices"));
+            self.places.push((id, Location::Local(drive.path.clone())));
         }
         entries.push((
             String::new(),
@@ -1801,32 +1900,30 @@ impl Adapter {
             .into_iter()
             .filter_map(|(id, title, heading, section)| {
                 let expanded = self.place_sections_expanded[place_section_index(section)?];
-                (heading || expanded).then_some((id, title, heading, section, expanded))
+                (heading || expanded).then(|| Place {
+                    removal: self
+                        .drive_for_place(&id)
+                        .and_then(|drive| drive.removal.as_ref())
+                        .map_or("", |action| action.label())
+                        .into(),
+                    detail: self
+                        .places
+                        .iter()
+                        .find(|(key, _)| key == &id)
+                        .map(|(_, location)| location.label())
+                        .unwrap_or_default()
+                        .into(),
+                    id: id.into(),
+                    title: title.into(),
+                    heading,
+                    section: section.into(),
+                    expanded,
+                })
             })
             .collect::<Vec<_>>();
+        ui.set_drive_removal_pending(self.drive_operation.is_some());
         if entries != self.place_cache {
-            ui.set_places(
-                Rc::new(VecModel::from(
-                    entries
-                        .iter()
-                        .map(|(id, title, heading, section, expanded)| Place {
-                            id: id.into(),
-                            title: title.into(),
-                            detail: self
-                                .places
-                                .iter()
-                                .find(|(key, _)| key == id)
-                                .map(|(_, location)| location.label())
-                                .unwrap_or_default()
-                                .into(),
-                            heading: *heading,
-                            section: (*section).into(),
-                            expanded: *expanded,
-                        })
-                        .collect::<Vec<_>>(),
-                ))
-                .into(),
-            );
+            ui.set_places(Rc::new(VecModel::from(entries.clone())).into());
             self.place_cache = entries;
         }
     }
@@ -2774,9 +2871,22 @@ fn wire(ui: &CommanderWindow, state: Rc<RefCell<Adapter>>) {
             }
         }
     });
+    callback!(on_remove_drive, |a, w, id| {
+        a.remove_drive(&id);
+    });
     callback!(on_place_menu, |a, w, id| {
         let commands = if a.blocked() {
             Vec::new()
+        } else if let Some(action) = a
+            .drive_for_place(&id)
+            .and_then(|drive| drive.removal.as_ref())
+        {
+            vec![MenuEntry {
+                id: format!("RemoveDrive:{id}").into(),
+                title: tr(action.label()).into_owned().into(),
+                enabled: a.drive_operation.is_none() && a.app.job.is_none(),
+                ..Default::default()
+            }]
         } else if let Some(index) = id.strip_prefix("bookmark:") {
             vec![MenuEntry {
                 id: format!("RemoveBookmark:{index}").into(),

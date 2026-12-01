@@ -4,7 +4,11 @@ use super::*;
 fn sidebar_shows_containers_only_while_docker_is_available() {
     i_slint_backend_testing::init_no_event_loop();
     let (_root, mut adapter, drive, _) = fixture();
-    adapter.mounted_drives = vec![("Test drive".into(), drive.clone())];
+    adapter.mounted_drives = vec![MountedDrive {
+        name: "Test drive".into(),
+        path: drive,
+        removal: None,
+    }];
     let ui = CommanderWindow::new().unwrap();
     let has_containers = || ui.get_places().iter().any(|place| place.id == "containers");
     let drive_id = || {
@@ -34,6 +38,90 @@ fn sidebar_shows_containers_only_while_docker_is_available() {
     assert!(!has_containers());
     assert_eq!(drive_id(), original_drive_id);
     assert!(!adapter.places.iter().any(|(id, _)| id == "containers"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn sidebar_eject_button_is_separate_from_navigation_and_offered_in_the_context_menu() {
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use slint::platform::PointerEventButton;
+    i_slint_backend_testing::init_no_event_loop();
+    let (_root, mut adapter, left, right) = fixture();
+    adapter.mounted_drives = vec![MountedDrive {
+        name: "Fixture volume".into(),
+        path: right.clone(),
+        removal: Some(crate::native_files::DriveRemoval {
+            eject: true,
+            source: vec![],
+        }),
+    }];
+    let ui = CommanderWindow::new().unwrap();
+    let state = Rc::new(RefCell::new(adapter));
+    wire(&ui, state.clone());
+    state.borrow_mut().sync(&ui);
+    ui.show().unwrap();
+    slint::platform::update_timers_and_animations();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let recorded = calls.clone();
+    ui.on_remove_drive(move |id| recorded.borrow_mut().push(id));
+
+    let id = format!("drive:{}", path_id(&right));
+    let button = ElementHandle::find_by_accessible_label(&ui, "Eject Fixture volume")
+        .find(|element| element.accessible_role() == Some(AccessibleRole::Button))
+        .unwrap();
+    button.mock_single_click(PointerEventButton::Left);
+    assert_eq!(&*calls.borrow(), &[id.as_str()]);
+    assert_eq!(state.borrow().app.tab().location, Location::Local(left));
+
+    assert!(ui.invoke_place_menu(id.clone().into()));
+    assert_eq!(
+        ui.get_menu_items().row_data(0).unwrap().id,
+        format!("RemoveDrive:{id}")
+    );
+}
+
+#[test]
+fn drive_removal_keeps_busy_mounts_and_moves_tabs_home_on_success() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (_root, mut adapter, left, right) = fixture();
+    let drive = MountedDrive {
+        name: "Fixture share".into(),
+        path: left.clone(),
+        removal: Some(crate::native_files::DriveRemoval {
+            eject: false,
+            source: vec![],
+        }),
+    };
+    adapter.mounted_drives.push(drive.clone());
+    adapter.app.panes[0]
+        .tab_mut()
+        .navigate(Location::Local(left.join("folder")), &adapter.ctx);
+    let complete = |adapter: &mut Adapter, outcome| {
+        let (send, result) = mpsc::channel();
+        send.send(outcome).unwrap();
+        adapter.drive_operation = Some(DriveOperation {
+            drive: drive.clone(),
+            result,
+        });
+        assert!(adapter.poll_drive_operation());
+    };
+    complete(&mut adapter, Err(anyhow::anyhow!("Resource busy")));
+    assert!(adapter.app.status_error);
+    assert!(adapter.app.status.contains("Resource busy"));
+    assert_eq!(adapter.mounted_drives, vec![drive.clone()]);
+    assert_eq!(
+        adapter.app.tab().location,
+        Location::Local(left.join("folder"))
+    );
+
+    complete(&mut adapter, Ok(()));
+    assert!(!adapter.app.status_error);
+    assert!(adapter.mounted_drives.is_empty());
+    assert_eq!(
+        adapter.app.panes[0].tab().location,
+        Location::Local(filesystem::home())
+    );
+    assert_eq!(adapter.app.panes[1].tab().location, Location::Local(right));
 }
 
 #[cfg(debug_assertions)]

@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 mod network_mounts;
 pub(crate) use network_mounts::network_mounts;
+#[cfg(target_os = "macos")]
+mod macos_volumes;
 
 #[cfg(target_os = "macos")]
 const FILE_MARKER: &str = "io.github.ghillert.rust-commander.files";
@@ -555,6 +557,53 @@ pub fn mounted_drives() -> Vec<(String, PathBuf)> {
     result.dedup_by(|a, b| a.1 == b.1);
     result.sort_by(|a, b| a.0.cmp(&b.0));
     result
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MountedDrive {
+    pub name: String,
+    pub path: PathBuf,
+    pub removal: Option<DriveRemoval>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DriveRemoval {
+    pub eject: bool,
+    pub source: Vec<u8>,
+}
+
+impl DriveRemoval {
+    pub(crate) fn label(&self) -> &'static str {
+        if self.eject { "Eject" } else { "Unmount" }
+    }
+}
+
+pub(crate) fn sidebar_drives() -> Vec<MountedDrive> {
+    #[cfg(target_os = "macos")]
+    let mut actions = macos_volumes::removal_options();
+    mounted_drives()
+        .into_iter()
+        .map(|(name, path)| MountedDrive {
+            #[cfg(target_os = "macos")]
+            removal: actions.remove(&path),
+            #[cfg(not(target_os = "macos"))]
+            removal: None,
+            name,
+            path,
+        })
+        .collect()
+}
+
+impl MountedDrive {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn remove(&self) -> Result<()> {
+        macos_volumes::remove(self)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn remove(&self) -> Result<()> {
+        bail!("Volume removal is unavailable on this platform");
+    }
 }
 
 /// Builds breadcrumb labels and their cumulative paths in order from the first component to

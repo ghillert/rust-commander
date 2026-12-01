@@ -15,7 +15,34 @@ pub(super) fn named_mount(path: PathBuf) -> (String, PathBuf) {
 
 #[cfg(target_os = "macos")]
 fn network_paths() -> Vec<PathBuf> {
-    use std::{mem::MaybeUninit, os::unix::ffi::OsStrExt, ptr};
+    macos_mounts()
+        .into_iter()
+        .filter_map(|mount| {
+            if mount.f_flags & (libc::MNT_LOCAL | libc::MNT_DONTBROWSE) as u32 != 0 {
+                return None;
+            }
+            let path = macos_mount_path(&mount);
+            (path.is_absolute() && path.parent().is_some()).then_some(path)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn macos_mount_path(mount: &libc::statfs) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+
+    let bytes = mount
+        .f_mntonname
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
+    std::ffi::OsString::from_vec(bytes).into()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn macos_mounts() -> Vec<libc::statfs> {
+    use std::{mem::MaybeUninit, ptr};
 
     // SAFETY: A null buffer and zero length request the mount count only.
     let count = unsafe { libc::getfsstat(ptr::null_mut(), 0, libc::MNT_NOWAIT) };
@@ -32,27 +59,12 @@ fn network_paths() -> Vec<PathBuf> {
             libc::MNT_NOWAIT,
         )
     };
-    if count <= 0 {
-        return Vec::new();
-    }
-
     mounts
         .into_iter()
-        .take(count as usize)
-        .filter_map(|mount| {
+        .take(count.max(0) as usize)
+        .map(|mount| {
             // SAFETY: getfsstat initialized the returned records that fit the buffer.
-            let mount = unsafe { mount.assume_init() };
-            if mount.f_flags & (libc::MNT_LOCAL | libc::MNT_DONTBROWSE) as u32 != 0 {
-                return None;
-            }
-            let bytes: Vec<_> = mount
-                .f_mntonname
-                .iter()
-                .take_while(|&&c| c != 0)
-                .map(|&c| c as u8)
-                .collect();
-            let path = PathBuf::from(std::ffi::OsStr::from_bytes(&bytes));
-            (path.is_absolute() && path.parent().is_some()).then_some(path)
+            unsafe { mount.assume_init() }
         })
         .collect()
 }
