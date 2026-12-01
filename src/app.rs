@@ -400,11 +400,6 @@ enum PromptKind {
         moving: bool,
         base: PathBuf,
     },
-    RemoteRename {
-        connection: String,
-        source: PathBuf,
-    },
-    Rename(PathBuf),
     Mkdir(PathBuf),
     Trash(Vec<PathBuf>),
     Pack {
@@ -441,6 +436,16 @@ struct Editor {
     can_edit: bool,
     error: Option<String>,
     confirm_close: bool,
+}
+
+struct RenameEdit {
+    tab: u64,
+    location: Location,
+    source: PathBuf,
+    original: String,
+    draft: String,
+    selection_end: usize,
+    error: Option<String>,
 }
 struct SvgView {
     show_xml: bool,
@@ -625,6 +630,7 @@ pub struct Commander {
     status: String,
     status_error: bool,
     prompt: Option<Prompt>,
+    rename_edit: Option<RenameEdit>,
     editor: Option<Editor>,
     pending_view: Option<Receiver<Result<Editor, String>>>,
     job: Option<Job>,
@@ -658,8 +664,12 @@ impl Commander {
             "Mkfile" | "PermanentDelete" | "Modified" => {
                 self.tab().location.local().is_some() && writable(&self.tab().location)
             }
-            "Mkdir" | "Rename" | "BatchRename" | "Trash" | "Edit" | "CutClipboard"
-            | "PasteClipboard" | "ExternalEdit" => writable(&self.tab().location),
+            "Rename" => match &self.tab().location {
+                Location::Archive { file, .. } => crate::archive_tools::editable(file),
+                location => writable(location),
+            },
+            "Mkdir" | "BatchRename" | "Trash" | "Edit" | "CutClipboard" | "PasteClipboard"
+            | "ExternalEdit" => writable(&self.tab().location),
             _ => true,
         }
     }
@@ -749,6 +759,7 @@ impl Commander {
             status: error.unwrap_or_else(|| "Ready · Select files to get started".into()),
             status_error: !settings_valid,
             prompt: None,
+            rename_edit: None,
             editor: None,
             pending_view: None,
             job: None,
@@ -773,6 +784,80 @@ impl Commander {
         self.status = error.to_string();
         self.status_error = true;
     }
+
+    fn finish_rename(&mut self, name: &str, ctx: &UiSignal) {
+        let Some(mut edit) = self.rename_edit.take() else {
+            return;
+        };
+        if name == edit.original {
+            return;
+        }
+        if let Err(error) = filesystem::validate_name(name) {
+            edit.draft = name.to_owned();
+            edit.error = Some(error.to_string());
+            self.rename_edit = Some(edit);
+            return;
+        }
+        let name = name.to_owned();
+        let operation = match edit.location {
+            Location::Local(_) => Operation::Rename {
+                source: edit.source,
+                name,
+            },
+            Location::Remote { connection, .. } => Operation::RemoteRename {
+                connection,
+                source: edit.source,
+                name,
+            },
+            Location::Archive { file, .. } => Operation::ArchiveEdit {
+                archive: file,
+                edit: crate::archive_tools::ZipEdit::Rename {
+                    target: edit.source.with_file_name(name),
+                    source: edit.source,
+                },
+            },
+            _ => return,
+        };
+        self.start_job(operation, ctx);
+    }
+
+    fn follow_renamed_entry(&mut self, operation: &Operation) {
+        let (source, target) = match operation {
+            Operation::Rename { source, name } | Operation::RemoteRename { source, name, .. } => {
+                (source, source.with_file_name(name))
+            }
+            Operation::ArchiveEdit {
+                edit: crate::archive_tools::ZipEdit::Rename { source, target },
+                ..
+            } => (source, target.clone()),
+            _ => return,
+        };
+        for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+            let same_location = match (&tab.location, operation) {
+                (Location::Local(_), Operation::Rename { .. }) => true,
+                (
+                    Location::Remote { connection, .. },
+                    Operation::RemoteRename {
+                        connection: origin, ..
+                    },
+                ) => connection == origin,
+                (Location::Archive { file, .. }, Operation::ArchiveEdit { archive, .. }) => {
+                    file == archive
+                }
+                _ => false,
+            };
+            if same_location {
+                if tab.cursor.as_ref() == Some(source) {
+                    tab.cursor = Some(target.clone());
+                    tab.scroll_to_cursor = true;
+                }
+                if tab.selected.remove(source) {
+                    tab.selected.insert(target.clone());
+                }
+            }
+        }
+    }
+
     fn refresh(&mut self, ctx: &UiSignal) {
         for pane in &mut self.panes {
             for tab in &mut pane.tabs {
@@ -985,8 +1070,12 @@ impl Commander {
             self.job = None;
             let recipe = self.queue.active.take();
             let success = result.as_ref().is_ok_and(|r| r.success);
-            if !success && let Some(recipe) = recipe {
-                self.queue.failed.push(recipe);
+            if let Some(recipe) = recipe {
+                if success {
+                    self.follow_renamed_entry(&recipe);
+                } else {
+                    self.queue.failed.push(recipe);
+                }
             }
             if let Some((title, text)) = self.pending_save.take()
                 && let Some(editor) = &mut self.editor
@@ -1373,7 +1462,7 @@ impl Commander {
         }
         if let Location::Archive { file, .. } = &location
             && crate::archive_tools::editable(file)
-            && matches!(action, Action::Rename | Action::Trash)
+            && matches!(action, Action::Trash)
             && !chosen.is_empty()
         {
             let other = self.panes[1 - self.active].tab();
@@ -1383,11 +1472,7 @@ impl Commander {
                 &other.location,
                 &other.chosen(self.show_hidden),
             );
-            form.edit_mode = if matches!(action, Action::Rename) {
-                2
-            } else {
-                1
-            };
+            form.edit_mode = 1;
             self.archive_form = Some(form);
             return;
         }
@@ -2054,36 +2139,30 @@ impl Commander {
                 }
             }
             Action::Rename => {
-                if let Location::Remote { connection, .. } = &location {
-                    self.prompt = Some(Prompt {
-                        title: "Rename remote item".into(),
-                        description: "Choose a new name. Existing targets are refused.".into(),
-                        value: chosen[0].name.clone(),
-                        kind: PromptKind::RemoteRename {
-                            connection: connection.clone(),
-                            source: chosen[0].path.clone(),
-                        },
+                let editable = match &location {
+                    Location::Local(_) | Location::Remote { .. } => true,
+                    Location::Archive { file, .. } => crate::archive_tools::editable(file),
+                    _ => false,
+                };
+                if editable && let Some(entry) = chosen.first() {
+                    let selection_end = if entry.is_dir {
+                        entry.name.len()
+                    } else {
+                        Path::new(&entry.name)
+                            .file_stem()
+                            .and_then(std::ffi::OsStr::to_str)
+                            .map_or(entry.name.len(), str::len)
+                    };
+                    self.rename_edit = Some(RenameEdit {
+                        tab: self.tab().id,
+                        location,
+                        source: entry.path.clone(),
+                        original: entry.name.clone(),
+                        draft: entry.name.clone(),
+                        selection_end,
                         error: None,
-                        resumable: false,
-                        transfer_options: Default::default(),
-                        overrides: Default::default(),
-                        conflicts: Vec::new(),
-                        conflict_key: String::new(),
-                        pending_conflicts: None,
                     });
-                    return;
-                }
-
-                if local.is_some() && sources.len() == 1 {
-                    prompt = Some((
-                        "Rename",
-                        "Enter the new name.".into(),
-                        chosen[0].name.clone(),
-                        PromptKind::Rename(sources[0].clone()),
-                    ));
-                } else if sources.len() > 1 {
-                    self.fail("Select a single item to rename.");
-                    return;
+                    self.tab_mut().scroll_to_cursor = true;
                 }
             }
             Action::Trash => {
@@ -2485,18 +2564,6 @@ impl Commander {
                         moving: *moving,
                         options: prompt.transfer_options,
                         overrides: prompt.overrides.clone(),
-                    }
-                }
-                PromptKind::RemoteRename { connection, source } => Operation::RemoteRename {
-                    connection: connection.clone(),
-                    source: source.clone(),
-                    name: prompt.value.clone(),
-                },
-                PromptKind::Rename(source) => {
-                    filesystem::validate_name(&prompt.value)?;
-                    Operation::Rename {
-                        source: source.clone(),
-                        name: prompt.value.clone(),
                     }
                 }
                 PromptKind::Mkdir(base) => {

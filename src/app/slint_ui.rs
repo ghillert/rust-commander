@@ -441,6 +441,48 @@ impl Adapter {
         }
     }
 
+    fn current_rename(&self, side: usize, id: &str) -> Option<&RenameEdit> {
+        let edit = self.app.rename_edit.as_ref()?;
+        let tab = self.app.tab();
+        (!self.blocked()
+            && !self.app.exiting
+            && self.app.active == side
+            && tab.id == edit.tab
+            && tab.location == edit.location
+            && tab.cursor.as_ref() == Some(&edit.source)
+            && path_id(&edit.source) == id
+            && self
+                .entry(side, id)
+                .is_some_and(|entry| entry.name == edit.original))
+        .then_some(edit)
+    }
+
+    fn sync_rename(&mut self, ui: &CommanderWindow) {
+        let side = self.app.active;
+        let edit = self.app.rename_edit.as_ref().and_then(|edit| {
+            let id = path_id(&edit.source);
+            self.current_rename(side, &id).map(|edit| RenameField {
+                id: id.into(),
+                name: edit.draft.as_str().into(),
+                selection_end: if edit.draft == edit.original {
+                    edit.selection_end
+                } else {
+                    edit.draft.len()
+                } as i32,
+            })
+        });
+        if edit.is_none() {
+            self.app.rename_edit = None;
+        }
+        let (left, right) = if side == 0 {
+            (edit.unwrap_or_default(), RenameField::default())
+        } else {
+            (RenameField::default(), edit.unwrap_or_default())
+        };
+        ui.set_left_rename(left);
+        ui.set_right_rename(right);
+    }
+
     fn parent_entry(&mut self, side: usize, open: bool) {
         if self.blocked()
             || side > 1
@@ -1129,7 +1171,12 @@ impl Adapter {
         }
         self.parity_sync(ui);
         ui.set_command_bar_visible(self.app.preferences.command_bar);
-        ui.set_status_visible(self.app.preferences.status_bar);
+        let rename_error = self
+            .app
+            .rename_edit
+            .as_ref()
+            .and_then(|edit| edit.error.as_deref());
+        ui.set_status_visible(self.app.preferences.status_bar || rename_error.is_some());
         ui.set_single_pane(self.app.preferences.single_pane);
         let active_changed = ui.get_active_pane() != self.app.active as i32;
         ui.set_active_pane(self.app.active as i32);
@@ -1164,7 +1211,9 @@ impl Adapter {
                 .unwrap_or_default()
                 .into(),
         );
-        let status = if self.security_loading() {
+        let status = if let Some(error) = rename_error {
+            tr(error).into_owned()
+        } else if self.security_loading() {
             tr("Reading ownership and ACL…").into_owned()
         } else if let Some(preparation) = &self.drag.preparation {
             format!(
@@ -1210,7 +1259,9 @@ impl Adapter {
             .into_owned()
         };
         ui.set_status(status.into());
-        ui.set_status_error(!self.security_loading() && self.app.status_error);
+        ui.set_status_error(
+            rename_error.is_some() || (!self.security_loading() && self.app.status_error),
+        );
         let toolbar = self
             .app
             .preferences
@@ -1536,6 +1587,7 @@ impl Adapter {
         if active_changed && !self.blocked() {
             ui.invoke_focus_files(self.app.active as i32);
         }
+        self.sync_rename(ui);
         self.sync_icons(ui);
         self.sync_places(ui);
         self.sync_viewer(ui);
@@ -3042,6 +3094,39 @@ fn wire(ui: &CommanderWindow, state: Rc<RefCell<Adapter>>) {
     callback!(on_clicked_file, |a, w, side, id| {
         if !a.blocked() && (0..2).contains(&side) && a.entry(side as usize, &id).is_some() {
             a.select(side as usize, &id, false, false);
+        }
+    });
+    callback!(on_rename_file, |a, w, side, id| {
+        if !a.blocked()
+            && side as usize == a.app.active
+            && a.action_available("Rename")
+            && let Some(entry) = a.entry(side as usize, &id)
+            && a.app.tab().cursor.as_ref() == Some(&entry.path)
+        {
+            a.app.act(Action::Rename, &a.ctx);
+        }
+    });
+    let edits = state.clone();
+    ui.on_rename_edited(move |side, id, text| {
+        let mut a = edits.borrow_mut();
+        if a.current_rename(side as usize, &id).is_some() {
+            let edit = a.app.rename_edit.as_mut().unwrap();
+            edit.draft = text.to_string();
+            if edit.error.take().is_some() {
+                a.ctx.request_repaint();
+            }
+        }
+    });
+    callback!(on_rename_finished, |a, w, side, id, text, accept| {
+        if a.current_rename(side as usize, &id).is_some() {
+            if accept {
+                a.app.finish_rename(&text, &a.ctx);
+            } else {
+                a.app.rename_edit = None;
+            }
+            if a.app.rename_edit.is_none() {
+                w.invoke_focus_files(side);
+            }
         }
     });
     callback!(on_opened, |a, w, side, id| {

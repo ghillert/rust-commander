@@ -106,6 +106,9 @@ impl Adapter {
             self.action(&action);
             return true;
         }
+        if modal_cancel_key(&event) && self.app.rename_edit.take().is_some() {
+            return true;
+        }
         if key_is(text, slint::platform::Key::Escape) {
             self.drag.pending = None;
             self.drag.ready = None;

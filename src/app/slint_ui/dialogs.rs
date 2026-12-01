@@ -648,7 +648,6 @@ impl Adapter {
                         | PromptKind::Transfer { .. }
                         | PromptKind::RemoteTransfer { .. }
                         | PromptKind::Extract { .. } => "Destination",
-                        PromptKind::Rename(_) | PromptKind::RemoteRename { .. } => "New name",
                         PromptKind::Mkdir(_) | PromptKind::RemoteMkdir { .. } => "Folder name",
                         PromptKind::Permissions(_) => "Octal permissions",
                         _ => "Value",
@@ -757,7 +756,6 @@ impl Adapter {
                     PromptKind::Transfer { .. }
                     | PromptKind::RemoteTransfer { .. }
                     | PromptKind::DropTransfer { .. } => "Copy",
-                    PromptKind::Rename(_) | PromptKind::RemoteRename { .. } => "Rename",
                     PromptKind::Mkdir(_) | PromptKind::RemoteMkdir { .. } => "Create",
                     PromptKind::PermanentDelete(_) | PromptKind::RemoteDelete { .. } => "Delete",
                     _ => "Confirm",

@@ -160,6 +160,7 @@ export component ChromeField inherits Rectangle {
     callback accepted(string);
     callback key-event(KeyEvent) -> bool;
     public function select-all() { input.select-all(); }
+    public function set-selection-offsets(anchor: int, focus: int) { input.set-selection-offsets(anchor, focus); }
     forward-focus: input;
     horizontal-stretch: 1;
     min-width: 0px;

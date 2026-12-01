@@ -148,6 +148,10 @@ are marked. Transfers, packing and deletion continue to use marked files. Up/Hom
 can reach `..`; going up selects the folder/archive you just left. Re-entering
 the same location preserves marks and the cursor.
 
+To rename in place, select an item, pause, and click its name. F2, a held click,
+and the Rename command also open the name editor. For files, the initial selection
+leaves the extension in place. Press Enter to rename or Escape to cancel.
+
 Right-click menus distinguish files, the parent row, empty space, column headers
 and tabs. Headers offer checked column choices; tabs offer duplicate, clone,
 lock, name, move and close actions. Duplicate/clone retain tab titles and locks.

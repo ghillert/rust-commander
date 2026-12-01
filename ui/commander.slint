@@ -21,6 +21,7 @@ export struct Place { id: string, title: string, detail: string, heading: bool, 
 export enum ColumnRole { name, size, modified, other }
 export struct FileColumn { title: string, width: float, role: ColumnRole }
 export struct FileRow { id: string, name: string, cells: [string], directory: bool, selected: bool, cursor: bool, payload: string, icon: image, native-icon: bool, fallback-icon: string, symlink: bool }
+export struct RenameField { id: string, name: string, selection-end: int }
 export struct PdfMark {x:float,y:float,width:float,height:float}
 export struct TerminalCell { column: int, text: string, foreground: color, background: color, bold: bool, cursor: bool }
 export struct TerminalRow { cells: [TerminalCell], text: string }
@@ -43,14 +44,16 @@ component FilePane inherits Rectangle {
     in property <bool> active;
     in property <bool> busy;
     in property <[FileRow]> rows;
+    in property <RenameField> rename;
     in property <int> cursor-index: -1;
     in property <string> selection-payload;
     private property <bool> native-drag;
+    private property <string> rename-after-click;
     private property <bool> editing-address;
     in property <bool> breadcrumbs-mode;
     in property <string> committed-address;
     in property <string> protocol;
-    changed committed-address => {root.editing-address=false;}
+    changed committed-address => {root.editing-address=false; root.rename-after-click = "";}
     in property <[FileColumn]> columns;
     in property <int> sort-column: -1;
     in property <bool> sort-descending;
@@ -70,6 +73,7 @@ component FilePane inherits Rectangle {
     in property <[string]> tabs;
     in property <[Place]> breadcrumbs;
     in property <int> active-tab;
+    changed active-tab => { root.rename-after-click = ""; }
     in-out property <string> address;
     in-out property <string> filter;
     in property <string> quick-find;
@@ -92,6 +96,9 @@ component FilePane inherits Rectangle {
     callback filter-edited(string);
     callback selected(string, bool, bool);
     callback clicked-file(string);
+    callback rename-file(string);
+    callback rename-edited(string, string);
+    callback rename-finished(string, string, bool);
     callback opened(string);
     callback parent-entry(bool);
     callback sort(int);
@@ -291,15 +298,23 @@ component FilePane inherits Rectangle {
             accessible-label: Words.translate(root.side == 0 ? "Left files" : "Right files",Words.version);
             accessible-item-count: root.rows.length;
             accessible-delegate-focus: root.cursor-index;
-            key-pressed(event) => { return root.key-event(event) ? EventResult.accept : EventResult.reject; }
+            key-pressed(event) => {
+                root.rename-after-click = "";
+                return root.key-event(event) ? EventResult.accept : EventResult.reject;
+            }
             TouchArea {
                 clicked => {files-focus.focus(); root.action("ActivatePane");}
-                pointer-event(event) => {if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                    files-focus.focus(); root.context-menu("BackgroundContext",(self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);
-                }}
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down { root.rename-after-click = ""; }
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                        files-focus.focus(); root.context-menu("BackgroundContext",(self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);
+                    }
+                }
             }
             list := ListView {
-                for row[index] in root.rows: Rectangle {
+                changed content-y => { root.rename-after-click = ""; }
+                for row[index] in root.rows: row-item := Rectangle {
+                    private property <bool> renaming: root.rename.id != "" && root.rename.id == row.id;
                     height: max(24px, (root.text-size + 10) * 1px);
                     background: row.cursor ? (root.active ? (row.selected ? root.marked-cursor-color : root.selection-color) : root.inactive-selection) : (mod(index, 2) == 0 ? Chrome.pane : Chrome.stripe);
                     border-width: 0px;
@@ -315,22 +330,21 @@ component FilePane inherits Rectangle {
                     accessible-action-expand => { root.opened(row.id); }
                     HorizontalLayout {
                         spacing: 0px;
-                        for column[col] in root.columns: Rectangle {
-                            visible: root.show-column(column.role);
-                            preferred-width: root.column-preferred(column); min-width: root.column-minimum(column.role);
-                            max-width: root.show-column(column.role) ? 100000px : 0px;
-                            horizontal-stretch: col == 0 ? 1 : 0;
-                            if col == 0 && !row.selected: Image {
+                        Rectangle {
+                            preferred-width: root.columns.length > 0 ? root.column-preferred(root.columns[0]) : 210px;
+                            min-width: root.column-minimum(ColumnRole.name);
+                            horizontal-stretch: 1;
+                            if !row.selected: Image {
                                 source: row.native-icon ? row.icon : Glyphs.file(row.fallback-icon);
                                 image-fit: contain;
                                 x: 8px; y: (parent.height - 18px) / 2; width: 18px; height: 18px;
                             }
-                            if col == 0 && !row.selected && row.symlink && !row.native-icon: Rectangle {
+                            if !row.selected && row.symlink && !row.native-icon: Rectangle {
                                 x: 8px; y: (parent.height - 18px) / 2 + 10px;
                                 width: 9px; height: 9px; border-radius: 2px; background: Chrome.pane;
                                 IconView {source: Glyphs.action("Link"); x: 0px; y: 0px; width: 9px; height: 9px;}
                             }
-                            if col == 0 && row.selected: Rectangle {
+                            if row.selected: Rectangle {
                                 x: 8px; y: (parent.height - 16px) / 2; width: 16px; height: 16px;
                                 border-radius: 4px; background: Chrome.selection;
                                 Path {
@@ -340,14 +354,41 @@ component FilePane inherits Rectangle {
                                     MoveTo { x: 1; y: 6; } LineTo { x: 4.5; y: 9; } LineTo { x: 11; y: 2; }
                                 }
                             }
-                            Text {
-                                text: row.cells[col];
-                                x: col == 0 ? 32px : 8px;
+                            name-label := Text {
+                                visible: !row-item.renaming;
+                                text: row.name;
+                                x: 32px;
                                 width: parent.width - self.x - 6px;
                                 height: parent.height;
                                 vertical-alignment: center;
                                 overflow: elide;
                                 font-size: root.text-size * 1px;
+                                color: Chrome.high-contrast && row.cursor ? root.selection-text : row.selected ? root.marked-text : row.cursor && root.active ? root.selection-text : Chrome.foreground;
+                            }
+                            if row-item.renaming: ChromeField {
+                                x: 23px; width: parent.width - self.x - 2px; height: parent.height;
+                                text: root.rename.name;
+                                label: Words.translate("New name", Words.version);
+                                font-size: root.text-size * 1px;
+                                init => { self.focus(); self.set-selection-offsets(0, root.rename.selection-end); }
+                                edited(text) => { root.rename-edited(row.id, text); }
+                                accepted(text) => { root.rename-finished(row.id, text, true); }
+                                key-event(event) => {
+                                    if event.text == Key.Escape { root.rename-finished(row.id, "", false); return true; }
+                                    return false;
+                                }
+                            }
+                        }
+                        for column[col] in root.columns: Rectangle {
+                            visible: col > 0 && root.show-column(column.role);
+                            preferred-width: self.visible ? root.column-preferred(column) : 0px;
+                            min-width: self.visible ? root.column-minimum(column.role) : 0px;
+                            max-width: self.visible ? 100000px : 0px;
+                            horizontal-stretch: 0;
+                            Text {
+                                text: row.cells[col];
+                                x: 8px; width: parent.width - self.x - 6px; height: parent.height;
+                                vertical-alignment: center; overflow: elide; font-size: root.text-size * 1px;
                                 horizontal-alignment: column.role == ColumnRole.size ? right : left;
                                 color: Chrome.high-contrast && row.cursor ? root.selection-text : row.selected ? root.marked-text : row.cursor && root.active ? root.selection-text : Chrome.foreground;
                             }
@@ -355,26 +396,66 @@ component FilePane inherits Rectangle {
                     }
                     DragArea {
                         data: Transfers.payload(row.selected ? root.selection-payload : row.payload);
-                        enabled: !root.native-drag;
+                        enabled: !root.native-drag && !row-touch.rename-fired && !row-item.renaming;
                         allow-copy: row.payload != "";
                         allow-move: Transfers.movable(self.data);
                         changed dragging => {if self.dragging {Transfers.begin(row.selected ? root.selection-payload : row.payload);}}
-                        TouchArea {
+                        row-touch := TouchArea {
+                            enabled: !row-item.renaming;
                             private property <bool> modified-press;
-                            clicked => {if !self.modified-press {root.clicked-file(row.id);}}
-                            double-clicked => { root.opened(row.id); }
+                            private property <bool> clicked-name;
+                            private property <string> rename-target;
+                            private property <bool> rename-fired;
+                            clicked => {
+                                if !self.modified-press && !self.rename-fired {
+                                    if self.clicked-name && self.rename-target == row.id { root.rename-after-click = row.id; }
+                                    root.clicked-file(row.id);
+                                }
+                            }
+                            double-clicked => {
+                                root.rename-after-click = "";
+                                if !self.rename-fired { root.opened(row.id); }
+                            }
                             // Secondary click selects the target before showing its actions.
                             pointer-event(event) => {
-                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                if event.kind == PointerEventKind.down { root.rename-after-click = ""; }
+                                if event.kind == PointerEventKind.cancel
+                                    || (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                                    self.rename-target = "";
+                                    self.rename-fired = false;
+                                } else if event.kind == PointerEventKind.move && self.rename-target != "" {
+                                    if abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px
+                                        || self.mouse-x < 0px || self.mouse-x >= self.width || self.mouse-y < 0px || self.mouse-y >= self.height {
+                                        self.rename-target = "";
+                                    }
+                                } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                                    self.rename-target = "";
                                     files-focus.focus(); root.selected(row.id,false,false);
                                     root.context-menu("FileContext",(self.absolute-position.x+self.mouse-x)/1px,(self.absolute-position.y+self.mouse-y)/1px);
                                 } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.middle {
+                                    self.rename-target = "";
                                     files-focus.focus(); root.selected(row.id,true,false);
                                 } else if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                                     self.modified-press=event.modifiers.control || event.modifiers.meta || event.modifiers.shift || event.modifiers.alt;
+                                    self.clicked-name = root.active && files-focus.has-focus && row.cursor && self.mouse-x >= name-label.x
+                                        && self.mouse-x < name-label.x + min(name-label.width, name-label.preferred-width);
+                                    self.rename-target = self.modified-press ? "" : row.id;
+                                    self.rename-fired = false;
                                     files-focus.focus();
                                     root.selected(row.id,event.modifiers.control || event.modifiers.meta,event.modifiers.shift);
                                 }
+                            }
+                        }
+                    }
+                    Timer {
+                        interval: 650ms;
+                        running: root.active && files-focus.has-focus && row.cursor && row-touch.pressed
+                            && row-touch.rename-target != "" && row-touch.rename-target == row.id;
+                        triggered => {
+                            if self.running {
+                                row-touch.rename-target = "";
+                                row-touch.rename-fired = true;
+                                root.rename-file(row.id);
                             }
                         }
                     }
@@ -383,6 +464,18 @@ component FilePane inherits Rectangle {
                         fallback-to-pane:true;
                         clip-top:files-focus.absolute-position.y/1px;
                         clip-bottom:(files-focus.absolute-position.y+files-focus.height)/1px;
+                    }
+                }
+            }
+            Timer {
+                // Let Slint's winit double-click interval elapse before editing a selected name.
+                interval: 500ms;
+                running: root.rename-after-click != "" && files-focus.has-focus && root.active;
+                triggered => {
+                    if self.running {
+                        let id = root.rename-after-click;
+                        root.rename-after-click = "";
+                        root.rename-file(id);
                     }
                 }
             }
@@ -767,6 +860,11 @@ export component CommanderWindow inherits Window {
     callback filter(int, string);
     callback selected(int, string, bool, bool);
     callback clicked-file(int,string);
+    callback rename-file(int,string);
+    callback rename-edited(int, string, string);
+    callback rename-finished(int, string, string, bool);
+    in property <RenameField> left-rename;
+    in property <RenameField> right-rename;
     callback opened(int, string);
     callback parent-entry(int,bool);
     callback sort(int, int);
@@ -805,7 +903,7 @@ export component CommanderWindow inherits Window {
     public function activate-menu(index:int) {
         if index>=0 && index<root.menu-items.length && root.menu-items[index].enabled {
             root.action(root.menu-items[index].id);app-menu.close();
-            if root.dialog-title=="" && !root.viewer-visible {root.restore-menu-focus();}
+            if root.dialog-title=="" && !root.viewer-visible && root.left-rename.id=="" && root.right-rename.id=="" {root.restore-menu-focus();}
         }
     }
     public function focus-files(side: int) { if side == 0 { left.focus-files(); } else { right.focus-files(); } }
@@ -1060,6 +1158,10 @@ export component CommanderWindow inherits Window {
                     navigate(text) => { root.navigate(0, text); } filter-edited(text) => { root.filter(0, text); }
                     selected(id, toggle, range) => { root.selected(0, id, toggle, range); }
                     clicked-file(id) => {root.clicked-file(0,id);} opened(id) => { root.opened(0, id); }
+                    rename-file(id) => { root.rename-file(0, id); }
+                    rename: root.left-rename;
+                    rename-edited(id, text) => { root.rename-edited(0, id, text); }
+                    rename-finished(id, text, accept) => { root.rename-finished(0, id, text, accept); }
                     parent-entry(open) => {root.parent-entry(0,open);}
                     sort(index) => { root.sort(0, index); }
                     resize-column(index,width,finished) => {root.resize-column(index,width,finished);}
@@ -1089,6 +1191,10 @@ export component CommanderWindow inherits Window {
                     navigate(text) => { root.navigate(1, text); } filter-edited(text) => { root.filter(1, text); }
                     selected(id, toggle, range) => { root.selected(1, id, toggle, range); }
                     clicked-file(id) => {root.clicked-file(1,id);} opened(id) => { root.opened(1, id); }
+                    rename-file(id) => { root.rename-file(1, id); }
+                    rename: root.right-rename;
+                    rename-edited(id, text) => { root.rename-edited(1, id, text); }
+                    rename-finished(id, text, accept) => { root.rename-finished(1, id, text, accept); }
                     parent-entry(open) => {root.parent-entry(1,open);}
                     sort(index) => { root.sort(1, index); }
                     resize-column(index,width,finished) => {root.resize-column(index,width,finished);}

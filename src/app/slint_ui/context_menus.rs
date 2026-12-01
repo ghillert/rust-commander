@@ -286,7 +286,6 @@ fn file_context_dialog_actions_open_and_cancel_without_modifying_files() {
         ("Modified", "prompt"),
         ("OpenWith", "open-with"),
         ("OpenAs", "open-as"),
-        ("Rename", "prompt"),
         ("Mkdir", "prompt"),
         ("Trash", "prompt"),
     ] {
@@ -296,26 +295,26 @@ fn file_context_dialog_actions_open_and_cancel_without_modifying_files() {
         open(&ui, "alpha.txt");
         choose(&ui, id);
         assert_eq!(state.borrow().dialog_kind, dialog, "{id}");
-        if id == "Rename" {
-            for character in "renamed.txt".chars() {
-                let text: SharedString = character.to_string().into();
-                ui.window()
-                    .dispatch_event(slint::platform::WindowEvent::KeyPressed {
-                        text: text.clone(),
-                    });
-                ui.window()
-                    .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
-            }
-            assert_eq!(
-                state.borrow().app.prompt.as_ref().unwrap().value,
-                "renamed.txt",
-                "The new dialog must receive keyboard focus"
-            );
-        }
         ui.invoke_dialog_action("cancel".into());
         assert!(!state.borrow().blocked(), "{id} must dismiss completely");
     }
     assert_eq!(std::fs::read(left.join("alpha.txt")).unwrap(), b"alpha");
+}
+
+#[test]
+fn context_menu_rename_focuses_the_inline_filename() {
+    let (_root, ui, state, left, _) = setup();
+    open(&ui, "alpha.txt");
+    choose(&ui, "Rename");
+    slint::platform::update_timers_and_animations();
+    press(&ui, "x");
+    assert_eq!(
+        state.borrow().app.rename_edit.as_ref().unwrap().draft,
+        "x.txt"
+    );
+    press(&ui, slint::platform::Key::Escape);
+    assert!(state.borrow().app.rename_edit.is_none());
+    assert!(left.join("alpha.txt").exists());
 }
 
 #[test]

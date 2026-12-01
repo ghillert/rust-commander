@@ -438,7 +438,8 @@ fn dialog_fields_keep_control_height_and_standard_text_editing() {
     );
     ui.invoke_dialog_action("cancel".into());
     ui.invoke_action("Rename".into());
-    for character in "renamed.txt".chars() {
+    slint::platform::update_timers_and_animations();
+    for character in "renamed".chars() {
         let text: SharedString = character.to_string().into();
         ui.window()
             .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
@@ -446,10 +447,10 @@ fn dialog_fields_keep_control_height_and_standard_text_editing() {
             .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
     }
     assert_eq!(
-        state.borrow().app.prompt.as_ref().unwrap().value,
+        state.borrow().app.rename_edit.as_ref().unwrap().draft,
         "renamed.txt"
     );
-    ui.invoke_dialog_action("cancel".into());
+    context_menus::press(&ui, slint::platform::Key::Escape);
     ui.invoke_action("Trash".into());
     assert!(
         !ui.get_dialog_primary(),

@@ -4,6 +4,7 @@ use i_slint_backend_testing::ElementHandle;
 use slint::platform::{
     Key,
     PointerEventButton::{Left, Middle, Right},
+    WindowEvent,
 };
 
 fn sorted(state: &Rc<RefCell<Adapter>>, ui: &CommanderWindow) {
@@ -11,6 +12,172 @@ fn sorted(state: &Rc<RefCell<Adapter>>, ui: &CommanderWindow) {
     filesystem::sort_entries(&mut a.app.tab_mut().entries, Default::default(), false);
     a.app.tab_mut().revision += 1;
     a.sync(ui);
+}
+
+#[test]
+fn holding_a_click_renames_the_pressed_file_or_folder() {
+    use i_slint_backend_testing::mock_elapsed_time;
+
+    let (_root, ui, state, left, right) = setup();
+    let marked = left.join("alpha.txt");
+    state.borrow_mut().app.panes[0]
+        .tab_mut()
+        .selected
+        .insert(marked.clone());
+    for (name, path) in [
+        ("right.txt", right.join("right.txt")),
+        ("folder", left.join("folder")),
+    ] {
+        let origin = element(&ui, name).absolute_position();
+        let position = slint::LogicalPosition::new(origin.x + 50.0, origin.y + 10.0);
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: Left,
+        });
+        mock_elapsed_time(Duration::ZERO);
+        mock_elapsed_time(Duration::from_millis(400));
+        assert!(state.borrow().app.rename_edit.is_none());
+        mock_elapsed_time(Duration::from_millis(300));
+        assert!(state.borrow().app.rename_edit.is_some());
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: Left,
+        });
+        {
+            let a = state.borrow();
+            let edit = a.app.rename_edit.as_ref().unwrap();
+            assert_eq!(edit.source, path);
+            assert_eq!(edit.draft, name);
+            assert!(a.app.panes[0].tab().selected.contains(&marked));
+        }
+        press(&ui, Key::Escape);
+        assert!(state.borrow().app.rename_edit.is_none());
+    }
+}
+
+#[test]
+fn quick_clicks_and_moving_the_pointer_cancel_the_rename_hold() {
+    use i_slint_backend_testing::mock_elapsed_time;
+
+    let (_root, ui, state, left, _) = setup();
+    let row = element(&ui, "folder");
+    row.mock_single_click(Left);
+    mock_elapsed_time(Duration::from_millis(700));
+    assert!(state.borrow().app.rename_edit.is_none());
+    assert_eq!(state.borrow().app.tab().cursor, Some(left.join("folder")));
+
+    let origin = row.absolute_position();
+    let position = slint::LogicalPosition::new(origin.x + 50.0, origin.y + 10.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: Left,
+    });
+    mock_elapsed_time(Duration::from_millis(200));
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(position.x + 7.0, position.y),
+    });
+    mock_elapsed_time(Duration::from_millis(700));
+    assert!(state.borrow().app.rename_edit.is_none());
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: Left,
+    });
+
+    mock_elapsed_time(Duration::from_millis(700));
+    let position = slint::LogicalPosition::new(origin.x + 34.0, origin.y + 10.0);
+    for _ in 0..2 {
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: Left,
+        });
+        mock_elapsed_time(Duration::from_millis(50));
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: Left,
+        });
+    }
+    mock_elapsed_time(Duration::from_millis(700));
+    assert!(state.borrow().app.rename_edit.is_none());
+    assert_eq!(
+        state.borrow().app.tab().location,
+        Location::Local(left.join("folder"))
+    );
+}
+
+#[test]
+fn slow_filename_click_opens_inline_rename_and_enter_renames_the_file() {
+    use i_slint_backend_testing::mock_elapsed_time;
+
+    let (_root, ui, state, left, right) = setup();
+    let source = right.join("right.txt");
+    let destination = right.join("renamed.txt");
+    let origin = element(&ui, "right.txt").absolute_position();
+    let click = |offset| {
+        let position = slint::LogicalPosition::new(origin.x + offset, origin.y + 10.0);
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: Left,
+        });
+        mock_elapsed_time(Duration::from_millis(50));
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: Left,
+        });
+        mock_elapsed_time(Duration::ZERO);
+    };
+    click(34.0);
+    mock_elapsed_time(Duration::from_millis(600));
+    assert!(state.borrow().app.rename_edit.is_none());
+    click(130.0);
+    mock_elapsed_time(Duration::from_millis(600));
+    assert!(state.borrow().app.rename_edit.is_none());
+    click(34.0);
+    mock_elapsed_time(Duration::from_millis(600));
+    assert_eq!(ui.get_right_rename().name, "right.txt");
+    assert_eq!(
+        state.borrow().app.rename_edit.as_ref().unwrap().source,
+        source
+    );
+
+    press(&ui, "/");
+    press(&ui, Key::Return);
+    assert!(ui.get_status_error());
+    assert!(state.borrow().app.job.is_none());
+    assert_eq!(
+        state.borrow().app.rename_edit.as_ref().unwrap().draft,
+        "/.txt"
+    );
+
+    press(&ui, Key::Escape);
+    press(&ui, Key::F2);
+    for key in "renamed".chars() {
+        press(&ui, key.to_string());
+    }
+    assert_eq!(
+        state.borrow().app.rename_edit.as_ref().unwrap().draft,
+        "renamed.txt"
+    );
+    press(&ui, Key::Return);
+    assert!(state.borrow().app.rename_edit.is_none());
+    for _ in 0..500 {
+        {
+            let mut a = state.borrow_mut();
+            let ctx = a.ctx.clone();
+            a.app.poll(&ctx);
+            a.sync(&ui);
+            if a.app.job.is_none() && !a.app.tab().loading {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read(&destination).unwrap(), b"right");
+    assert!(!source.exists());
+    assert_eq!(state.borrow().app.tab().cursor, Some(destination));
+    assert_eq!(
+        state.borrow().app.panes[0].tab().location,
+        Location::Local(left)
+    );
 }
 
 #[test]
@@ -24,9 +191,9 @@ fn focused_commands_ignore_marks_while_copy_keeps_them() {
     }
     ui.invoke_action("Rename".into());
     assert!(
-        matches!(&state.borrow().app.prompt.as_ref().unwrap().kind,PromptKind::Rename(path) if path==&left.join("café.txt"))
+        matches!(&state.borrow().app.rename_edit, Some(edit) if edit.source == left.join("café.txt"))
     );
-    ui.invoke_dialog_action("cancel".into());
+    press(&ui, Key::Escape);
     ui.invoke_action("Edit".into());
     for _ in 0..500 {
         {
@@ -394,10 +561,10 @@ fn scaled_panes_keep_pointer_keyboard_accessibility_and_context_targets_aligned(
         open(&ui, "café.txt");
         choose(&ui, "Rename");
         assert!(
-            matches!(&state.borrow().app.prompt.as_ref().unwrap().kind,PromptKind::Rename(p) if p==&left.join("café.txt"))
+            matches!(&state.borrow().app.rename_edit, Some(edit) if edit.source == left.join("café.txt"))
         );
         press(&ui, Key::Escape);
-        assert!(state.borrow().app.prompt.is_none());
+        assert!(state.borrow().app.rename_edit.is_none());
         assert!(
             state
                 .borrow()

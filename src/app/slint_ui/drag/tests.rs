@@ -293,7 +293,9 @@ fn ordinary_pointer_drag_crosses_the_threshold_and_keeps_multiple_selected_files
     ui.window().dispatch_event(WindowEvent::PointerMoved {
         position: slint::LogicalPosition::new(position.x + 50.0, position.y),
     });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(700));
     slint::platform::update_timers_and_animations();
+    assert!(state.borrow().app.rename_edit.is_none());
     let pending = state
         .borrow()
         .drag
