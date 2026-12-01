@@ -138,6 +138,18 @@ uncompressed data**. Failed extraction removes its new output folder.
 Archive creation rejects symlinks and outputs inside a selected source directory.
 Stream formats accept one regular file.
 
+## Disk images
+
+Double-click a local disk image to browse its contents in the current pane. Standard
+ISOs open directly as archives. Images that need a system mount, such as DMGs, open
+at the mounted volume. If the system mounts multiple volumes, **Devices** lists
+them and the pane opens the first one.
+
+To mount an image without changing folders, right-click it and choose **Mount**.
+New mounts are read-only. macOS supports ISO, DMG, CDR, IMG, and sparse images.
+Windows uses its Storage tools for ISO, VHD, and VHDX. Linux uses UDisks2 to mount
+ISOs. On macOS, use the eject button in **Devices** when finished.
+
 ## Viewers and text editing
 
 | Tool | Current support and limits |

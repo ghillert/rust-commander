@@ -5,6 +5,7 @@
 use crate::ui_signal::UiSignal;
 mod uri_navigation;
 use crate::{
+    disk_images,
     filesystem::{self, Entry, Location},
     model::{Pane, Tab},
     operations::{Operation, Progress, Task},
@@ -609,6 +610,8 @@ pub struct Commander {
     archive_form: Option<crate::feature_ui::ArchiveForm>,
     pending_archive: Option<Receiver<Result<Location, String>>>,
     pending_archive_target: Option<(usize, u64)>,
+    pending_disk_image: Option<Receiver<Result<DiskImageResult, String>>>,
+    disk_image_mounted: bool,
     oauth_cancel: Option<Arc<AtomicBool>>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::native_menu::NativeMenu>,
@@ -639,6 +642,11 @@ pub struct Commander {
     settings_valid: bool,
     confirm_exit: bool,
     exiting: bool,
+}
+
+struct DiskImageResult {
+    target: Option<(usize, u64, u64)>,
+    contents: disk_images::Contents,
 }
 
 impl Commander {
@@ -738,6 +746,8 @@ impl Commander {
             archive_form: None,
             pending_archive: None,
             pending_archive_target: None,
+            pending_disk_image: None,
+            disk_image_mounted: false,
             oauth_cancel: None,
             #[cfg(target_os = "macos")]
             native_menu: None,
@@ -958,6 +968,9 @@ impl Commander {
         });
     }
     fn poll(&mut self, ctx: &UiSignal) {
+        if let Some(result) = crate::background::poll(&mut self.pending_disk_image) {
+            self.finish_disk_image(result, ctx);
+        }
         if let Some(form) = &mut self.connection_form
             && let Some(result) = crate::background::poll(&mut form.discovery)
         {
@@ -1153,6 +1166,7 @@ impl Commander {
             || self.pending_pdf.is_some()
             || !self.pending_uris.is_empty()
             || self.pending_archive.is_some()
+            || self.pending_disk_image.is_some()
             || self.panes.iter().any(|p| p.tabs.iter().any(|t| t.loading))
         {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -1161,6 +1175,70 @@ impl Commander {
             ctx.request_close();
         }
     }
+    fn open_disk_image(&mut self, path: PathBuf, browse: bool, ctx: &UiSignal) {
+        if self.pending_disk_image.is_some() {
+            return;
+        }
+        let tab = self.tab();
+        let target = browse.then_some((self.active, tab.id, tab.navigation_epoch));
+        self.status = tr(if browse {
+            "Opening disk image…"
+        } else {
+            "Mounting disk image…"
+        })
+        .into_owned();
+        self.status_error = false;
+        let (send, receive) = mpsc::channel();
+        self.pending_disk_image = Some(receive);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = disk_images::open(&path, browse)
+                .map(|contents| DiskImageResult { target, contents })
+                .map_err(|error| format!("{error:#}"));
+            let _ = send.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    fn finish_disk_image(&mut self, result: Result<DiskImageResult, String>, ctx: &UiSignal) {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
+        let target = result.target.and_then(|(side, id, epoch)| {
+            self.panes[side]
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.id == id && tab.navigation_epoch == epoch)
+        });
+        self.status_error = false;
+        match result.contents {
+            disk_images::Contents::Archive(location, entries) => {
+                if let Some(tab) = target {
+                    tab.navigate_loaded(location, entries, None, ctx);
+                }
+                self.status = "Ready".into();
+            }
+            disk_images::Contents::Mounted(volumes) => {
+                self.disk_image_mounted = true;
+                if let Some(tab) = target
+                    && let Some(path) = volumes.first()
+                {
+                    tab.navigate(Location::Local(path.clone()), ctx);
+                }
+                let volumes = volumes
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.status = format!("{} · {volumes}", tr("Mounted disk image"));
+            }
+        }
+    }
+
     fn open_entry(&mut self, entry: Entry, ctx: &UiSignal) {
         if self.tab().location == Location::Containers {
             self.open_container(entry, ctx);
@@ -1170,6 +1248,13 @@ impl Commander {
             if !self.tab().loading || self.tab().pending_network_scan() {
                 self.open_network_entry(entry, ctx);
             }
+            return;
+        }
+        if self.tab().location.local().is_some()
+            && !entry.is_dir
+            && disk_images::supported(&entry.path)
+        {
+            self.open_disk_image(entry.path, true, ctx);
             return;
         }
         if self.tab().location.local().is_some()

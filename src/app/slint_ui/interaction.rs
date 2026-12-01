@@ -136,6 +136,9 @@ impl Adapter {
             );
         }
         if let Some(entry) = &focused {
+            if local && !entry.is_dir && crate::disk_images::supported(&entry.path) {
+                add("Mount", "Mount", self.app.pending_disk_image.is_none());
+            }
             add("External", "Open externally", local);
             add("OpenWith", "Open With…", local);
             add("OpenAs", "Open As…", !entry.is_dir);

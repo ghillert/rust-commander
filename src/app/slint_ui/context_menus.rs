@@ -317,6 +317,68 @@ fn context_menu_rename_focuses_the_inline_filename() {
     assert!(left.join("alpha.txt").exists());
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[test]
+fn disk_image_context_offers_mount_and_double_click_browses_iso() {
+    let (_root, ui, state, left, _) = setup();
+    let image = left.join("Sample Image.ISO");
+    let folder = left.join("Folder.ISO");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&image, include_bytes!("../../../tests/fixtures/sample.iso")).unwrap();
+    {
+        let mut a = state.borrow_mut();
+        let tab = a.app.tab_mut();
+        tab.entries = filesystem::list(&tab.location).unwrap();
+        tab.revision += 1;
+        a.sync(&ui);
+    }
+    for (label, mount) in [
+        ("alpha.txt", false),
+        ("Folder.ISO", false),
+        ("Sample Image.ISO", true),
+    ] {
+        open(&ui, label);
+        assert_eq!(
+            ui.get_menu_items()
+                .iter()
+                .any(|item| item.id == "Mount" && item.enabled),
+            mount
+        );
+        press(&ui, slint::platform::Key::Escape);
+    }
+    open(&ui, "Sample Image.ISO");
+    let called = Rc::new(RefCell::new(String::new()));
+    let action = called.clone();
+    ui.on_action(move |id| *action.borrow_mut() = id.to_string());
+    choose(&ui, "Mount");
+    assert_eq!(*called.borrow(), "Mount");
+
+    let row = element(&ui, "Sample Image.ISO");
+    row.mock_single_click(Left);
+    row.mock_single_click(Left);
+    for _ in 0..500 {
+        {
+            let mut a = state.borrow_mut();
+            let ctx = a.ctx.clone();
+            a.app.poll(&ctx);
+            a.sync(&ui);
+            if a.app.pending_disk_image.is_none() {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        state.borrow().app.tab().location,
+        Location::Archive {
+            file: image,
+            prefix: PathBuf::new()
+        }
+    );
+    assert!(ui.get_left_rows().iter().any(|row| row.name == "nested"));
+    assert!(!state.borrow().app.disk_image_mounted);
+}
+
 #[test]
 fn address_context_menu_select_copy_cut_undo_redo_and_paste_work() {
     let (_root, ui, _state, _left, _right) = setup();

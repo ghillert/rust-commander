@@ -606,6 +606,17 @@ impl Adapter {
         if let Some(side) = side.filter(|&side| side < 2) {
             self.app.active = side;
         }
+        if name == "Mount" {
+            let tab = self.app.tab();
+            if tab.location.local().is_some()
+                && let Some(entry) = tab.focused(self.app.show_hidden)
+                && !entry.is_dir
+                && crate::disk_images::supported(&entry.path)
+            {
+                self.app.open_disk_image(entry.path, false, &self.ctx);
+            }
+            return;
+        }
         if !self.action_available(name) {
             self.app
                 .fail("This operation is unavailable for a read-only location.");
@@ -919,6 +930,10 @@ impl Adapter {
             self.drag.hovered.clear();
         }
         self.app.poll(&self.ctx);
+        if std::mem::take(&mut self.app.disk_image_mounted) {
+            self.drive_scan = None;
+            self.last_drive_scan = None;
+        }
         self.security_tick();
         self.drafts_tick();
         self.enhancements_tick();
