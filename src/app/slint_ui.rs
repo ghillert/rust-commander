@@ -2601,6 +2601,20 @@ pub fn run(paths: &[PathBuf]) -> anyhow::Result<()> {
                                 "click" => {
                                     ui.invoke_clicked_file(0, path_id(Path::new(&value)).into())
                                 }
+                                "inline-rename" => {
+                                    use slint::platform::{Key, WindowEvent};
+                                    assert!(
+                                        !ui.get_left_rename().id.is_empty(),
+                                        "The left pane's inline rename editor must be active"
+                                    );
+                                    for text in [SharedString::from(value), Key::Return.into()] {
+                                        ui.window().dispatch_event(WindowEvent::KeyPressed {
+                                            text: text.clone(),
+                                        });
+                                        ui.window()
+                                            .dispatch_event(WindowEvent::KeyReleased { text });
+                                    }
+                                }
                                 "menu" => ui.invoke_show_menu(value.into()),
                                 "action" => ui.invoke_action(value.into()),
                                 "dialog" => ui.invoke_dialog_action(value.into()),

@@ -1045,7 +1045,7 @@ export component CommanderWindow inherits Window {
                                     if !place.heading || place.section == "favorites": Tooltip {text:@markdown("\{place-focus.tooltip-text}");}
                                     if place.removal != "": ChromeButton {
                                         x: parent.width - self.width - 7px; y: 2px; width: 32px; height: 25px;
-                                        icon: @image-url("icons/ui-eject.svg");
+                                        icon: Glyphs.action("Eject");
                                         muted: true;
                                         label: "\{Words.translate(place.removal,Words.version)} \{place.title}";
                                         enabled: !root.drive-removal-pending;

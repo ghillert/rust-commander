@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise native Copy/Move/Rename/Pack controls with disposable files/config."""
+"""Exercise desktop Copy, Move, Rename, and Pack controls with disposable data."""
 import argparse
 import json
 import os
@@ -38,18 +38,20 @@ def run_case(args, binary, renderer, case):
         source = left / 'café source.txt'
         source.write_text('Native operation fixture\n', encoding="utf-8")
         action = {'move': 'Move', 'rename': 'Rename'}.get(case, 'Pack' if case.startswith('pack') else 'Copy')
-        destination = right / ('result.zip' if case.startswith('pack') else 'renamed.txt' if case == 'rename' else source.name)
+        destination = right / ('result.zip' if case.startswith('pack') else source.name)
         if case == 'rename':
             destination = left / 'renamed.txt'
         if case == 'pack-7z':
             destination = destination.with_suffix('.7z')
         if case == 'conflict':
             destination.write_text('Keep original\n', encoding="utf-8")
-        value = destination.name if case == 'rename' else str(destination) if case.startswith('pack') else str(right)
+        value = str(destination) if case.startswith('pack') else str(right)
         sequence = [[350, 'click', str(source)], [800, 'action', action],
                     [1250, 'native-field', json.dumps(['prompt', value])],
                     [1750, 'native-check', '']]
-        if case == 'return-fast':
+        if case == 'rename':
+            sequence = sequence[:2] + [[1250, 'inline-rename', destination.stem]]
+        elif case == 'return-fast':
             sequence = sequence[:2] + [[1250, 'native-field-return', json.dumps(['prompt', value])]]
         elif case.startswith('pack'):
             sequence += [[1900, 'native-field', json.dumps(['pack-files', 'true'])]]
@@ -70,8 +72,8 @@ def run_case(args, binary, renderer, case):
             sequence += [[2100, 'native-field', json.dumps(['policy', 'Keep both'])],
                          [2600, 'native-action', 'accept']]
         else:
-            sequence += [[2400, 'native-action', 'cancel' if case == 'cancel' else 'return' if case == 'rename' else 'accept']]
-        if sequence[-1][1] in ('native-action', 'native-field-return'):
+            sequence += [[2400, 'native-action', 'cancel' if case == 'cancel' else 'accept']]
+        if sequence[-1][1] in ('inline-rename', 'native-action', 'native-field-return'):
             sequence.append([sequence[-1][0], 'wait-operation', ''])
         target = args.output.resolve() / f'{renderer}-{case}.png'
         target.unlink(missing_ok=True)

@@ -987,6 +987,17 @@
         }
       }
     },
+    "ui-eject": {
+      "source": "fluent",
+      "treatment": "monochrome",
+      "variants": {
+        "default": {
+          "path": "assets/Arrow Eject/SVG/ic_fluent_arrow_eject_20_regular.svg",
+          "sha256": "0778e0b250ee56ea6f9067f1a39ac43385b4508a5455e353b905d553af5dea64",
+          "output_sha256": "0778e0b250ee56ea6f9067f1a39ac43385b4508a5455e353b905d553af5dea64"
+        }
+      }
+    },
     "ui-trash": {
       "source": "fluent",
       "treatment": "monochrome",
@@ -1040,7 +1051,8 @@
     "Help": "ui-help",
     "View": "ui-search",
     "Edit": "ui-edit",
-    "Trash": "ui-trash"
+    "Trash": "ui-trash",
+    "Eject": "ui-eject"
   },
   "places": [
     {
