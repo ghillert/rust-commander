@@ -20,13 +20,22 @@ fn holding_a_click_renames_the_pressed_file_or_folder() {
 
     let (_root, ui, state, left, right) = setup();
     let marked = left.join("alpha.txt");
-    state.borrow_mut().app.panes[0]
-        .tab_mut()
-        .selected
-        .insert(marked.clone());
-    for (name, path) in [
-        ("right.txt", right.join("right.txt")),
-        ("folder", left.join("folder")),
+    for index in 0..40 {
+        std::fs::write(right.join(format!("zz-{index:02}.txt")), b"").unwrap();
+    }
+    {
+        let mut a = state.borrow_mut();
+        a.app.panes[0].tab_mut().selected.insert(marked.clone());
+        let tab = a.app.panes[1].tab_mut();
+        tab.entries = filesystem::list(&tab.location).unwrap();
+        filesystem::sort_entries(&mut tab.entries, tab.sort, tab.descending);
+        tab.revision += 1;
+        a.sync(&ui);
+    }
+    mock_elapsed_time(Duration::ZERO);
+    for (name, path, edited_name) in [
+        ("right.txt", right.join("right.txt"), "r.txt"),
+        ("folder", left.join("folder"), "r"),
     ] {
         let origin = element(&ui, name).absolute_position();
         let position = slint::LogicalPosition::new(origin.x + 50.0, origin.y + 10.0);
@@ -37,8 +46,8 @@ fn holding_a_click_renames_the_pressed_file_or_folder() {
         mock_elapsed_time(Duration::ZERO);
         mock_elapsed_time(Duration::from_millis(400));
         assert!(state.borrow().app.rename_edit.is_none());
-        mock_elapsed_time(Duration::from_millis(300));
-        assert!(state.borrow().app.rename_edit.is_some());
+        mock_elapsed_time(Duration::from_millis(150));
+        assert!(state.borrow().app.rename_edit.is_some(), "Held row: {name}");
         ui.window().dispatch_event(WindowEvent::PointerReleased {
             position,
             button: Left,
@@ -50,6 +59,11 @@ fn holding_a_click_renames_the_pressed_file_or_folder() {
             assert_eq!(edit.draft, name);
             assert!(a.app.panes[0].tab().selected.contains(&marked));
         }
+        press(&ui, "r");
+        assert_eq!(
+            state.borrow().app.rename_edit.as_ref().unwrap().draft,
+            edited_name
+        );
         press(&ui, Key::Escape);
         assert!(state.borrow().app.rename_edit.is_none());
     }

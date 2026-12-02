@@ -448,7 +448,7 @@ component FilePane inherits Rectangle {
                         }
                     }
                     Timer {
-                        interval: 650ms;
+                        interval: 500ms;
                         running: root.active && files-focus.has-focus && row.cursor && row-touch.pressed
                             && row-touch.rename-target != "" && row-touch.rename-target == row.id;
                         triggered => {
