@@ -117,7 +117,8 @@ runs:
 
     - name: Test optimized transfer recovery
       shell: bash
-      run: cargo test --release --locked --jobs 1 --test stabilization --test features_08
+      # Build in parallel while limiting concurrent fat LTO links on hosted runners.
+      run: cargo test --release --locked --jobs 2 --test stabilization --test features_08
 
     - name: Upload stabilization reports
       if: always()

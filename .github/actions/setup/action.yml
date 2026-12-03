@@ -29,15 +29,34 @@ runs:
         echo "RUSTFLAGS=-C link-arg=-Wl,-headerpad_max_install_names" >> "$GITHUB_ENV"
         echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig" >> "$GITHUB_ENV"
 
-    - name: Install Windows dependencies
+    - name: Configure Windows vcpkg cache
+      id: vcpkg
       if: runner.os == 'Windows'
       shell: pwsh
       run: |
         $triplet = "$($env:RUNNER_ARCH.ToLowerInvariant())-windows-static-md"
+        $archives = Join-Path $env:RUNNER_TEMP 'vcpkg-archives'
+        New-Item -ItemType Directory -Force -Path $archives | Out-Null
+        "VCPKG_DEFAULT_BINARY_CACHE=$archives" >> $env:GITHUB_ENV
+        "VCPKGRS_TRIPLET=$triplet" >> $env:GITHUB_ENV
+        "key=vcpkg-libarchive-$triplet-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+    - name: Restore Windows vcpkg binaries
+      if: runner.os == 'Windows'
+      id: vcpkg-cache
+      uses: actions/cache/restore@v6
+      with:
+        key: ${{ steps.vcpkg.outputs.key }}
+        path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+
+    - name: Install Windows dependencies
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
         # vcpkg does not retry every curl DNS/download failure itself.
         for ($attempt = 1; $attempt -le 3; $attempt++) {
           Write-Host "Installing Windows dependencies (attempt $attempt/3)"
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libarchive:$triplet"
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libarchive:$env:VCPKGRS_TRIPLET"
           $installExitCode = $LASTEXITCODE
           if ($installExitCode -eq 0) { break }
           if ($attempt -lt 3) {
@@ -47,11 +66,17 @@ runs:
         }
         if ($installExitCode -ne 0) { exit $installExitCode }
         "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
-        "VCPKGRS_TRIPLET=$triplet" >> $env:GITHUB_ENV
         # Cargo caches native link directives alongside Rust dependencies.
         $statusFile = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\vcpkg\status"
         $packageHash = (Get-FileHash -LiteralPath $statusFile -Algorithm SHA256).Hash
         "VCPKG_PACKAGE_STATUS_HASH=$packageHash" >> $env:GITHUB_ENV
+
+    - name: Save Windows vcpkg binaries
+      if: runner.os == 'Windows' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        key: ${{ steps.vcpkg.outputs.key }}
+        path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
 
     - name: Install Rust
       uses: dtolnay/rust-toolchain@stable
