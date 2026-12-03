@@ -49,12 +49,21 @@ jobs:
     name: Test and build (${{ matrix.os }})
     needs: format
     runs-on: ${{ matrix.os }}
-    # Ubuntu package mirrors can take over 30 minutes to deliver the native build dependencies.
-    timeout-minutes: ${{ startsWith(matrix.os, 'ubuntu-') && 90 || 60 }}
+    timeout-minutes: ${{ matrix.timeout-minutes }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022, windows-11-arm]
+        include:
+          - os: ubuntu-24.04
+            # Package mirrors can take over 30 minutes to deliver native build dependencies.
+            timeout-minutes: 90
+          - os: macos-15
+            timeout-minutes: 60
+          - os: windows-2022
+            timeout-minutes: 60
+          - os: windows-11-arm
+            # Release-mode transfer recovery tests can still be compiling after 60 minutes.
+            timeout-minutes: 120
     steps:
       - name: Check out source
         uses: actions/checkout@v7
