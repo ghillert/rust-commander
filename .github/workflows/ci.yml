@@ -59,10 +59,10 @@ jobs:
             timeout-minutes: 90
           - os: macos-15
             timeout-minutes: 60
+          # Release-mode transfer recovery tests can push both Windows jobs past 60 minutes.
           - os: windows-2022
-            timeout-minutes: 60
+            timeout-minutes: 120
           - os: windows-11-arm
-            # Release-mode transfer recovery tests can still be compiling after 60 minutes.
             timeout-minutes: 120
     steps:
       - name: Check out source
