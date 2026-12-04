@@ -2278,15 +2278,27 @@ impl Adapter {
             );
             let stamp = self.app.preview.target.as_ref().map(|(location, entry)| {
                 format!(
-                    "{}:{:?}:{:?}:{}:{}",
+                    "{}:{:?}:{:?}:{}:{}:{}",
                     location.label(),
                     entry.path,
                     entry.modified,
                     entry.size,
+                    entry.size_known,
                     self.app.preview.image.is_some() && !self.app.preview.svg_xml
                 )
             });
             if self.preview_stamp != stamp {
+                let details = self
+                    .app
+                    .preview
+                    .image_details()
+                    .into_iter()
+                    .map(|(label, value)| ImageDetail {
+                        label: label.into(),
+                        value: value.into(),
+                    })
+                    .collect::<Vec<_>>();
+                ui.set_preview_image_details(ModelRc::new(VecModel::from(details)));
                 ui.set_preview_image(
                     self.app
                         .preview
@@ -2305,7 +2317,9 @@ impl Adapter {
                 ui.set_preview_image(image);
             }
         } else {
-            self.preview_stamp = None;
+            if self.preview_stamp.take().is_some() {
+                ui.set_preview_image_details(ModelRc::default());
+            }
             self.preview_svg_raster = Default::default();
         }
         let target = self

@@ -5,7 +5,10 @@
 //! that can fetch more data. Large text files and hexadecimal views use
 //! [`source::Source`] for byte-offset navigation.
 
+mod image_metadata;
 pub mod source;
+
+pub(crate) use image_metadata::ImageMetadata;
 
 /// Maximum size in bytes for loading a whole file as editable text (16 MiB).
 pub const EDIT_LIMIT: u64 = 16 * 1024 * 1024;
@@ -107,11 +110,16 @@ pub enum Content {
 pub(crate) struct Loaded {
     pub content: Content,
     pub svg: Option<SvgSource>,
+    pub image_metadata: Option<ImageMetadata>,
 }
 
 impl From<Content> for Loaded {
     fn from(content: Content) -> Self {
-        Self { content, svg: None }
+        Self {
+            content,
+            svg: None,
+            image_metadata: None,
+        }
     }
 }
 
@@ -198,7 +206,48 @@ fn macos_thumbnail(path: &Path) -> Option<Loaded> {
         return None;
     }
     let bytes = std::fs::read(output.path()).ok()?;
-    decode_image(&bytes, None).ok()
+    let mut loaded = decode_image(&bytes, None).ok()?;
+    let mut metadata = macos_image_metadata(path);
+    if let Ok(input) = File::open(path) {
+        metadata.read_exif(std::io::BufReader::new(input));
+    }
+    loaded.image_metadata = Some(metadata);
+    Some(loaded)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_image_metadata(path: &Path) -> ImageMetadata {
+    // Query the original separately. sips cannot query and resize in one call.
+    let properties = std::process::Command::new("/usr/bin/sips")
+        .args(["-g", "pixelWidth", "-g", "pixelHeight", "-g", "format"])
+        .arg(path)
+        .output()
+        .ok()
+        .filter(|output| output.status.success());
+    let mut width = None;
+    let mut height = None;
+    let mut format = String::new();
+    if let Some(properties) = properties {
+        for line in String::from_utf8_lossy(&properties.stdout).lines() {
+            let Some((key, value)) = line.trim_start().split_once(": ") else {
+                continue;
+            };
+            match key {
+                "pixelWidth" => width = value.parse().ok(),
+                "pixelHeight" => height = value.parse().ok(),
+                "format" => format = value.to_ascii_uppercase(),
+                _ => {}
+            }
+        }
+    }
+    if format.is_empty() {
+        format = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_uppercase();
+    }
+    ImageMetadata::raster(format, width.zip(height))
 }
 pub(crate) fn is_svg_extension(path: &Path) -> bool {
     path.extension()
@@ -215,7 +264,8 @@ pub(crate) fn is_image_extension(path: &Path) -> bool {
 }
 fn decode_image(bytes: &[u8], preview_edge: Option<u32>) -> Result<Loaded> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    if reader.format().is_none() {
+    let format = reader.format();
+    if format.is_none() {
         let (encoding, bytes) = encoding_rs::Encoding::for_bom(bytes)
             .map_or((encoding_rs::UTF_8, bytes), |(encoding, bom)| {
                 (encoding, &bytes[bom..])
@@ -234,6 +284,7 @@ fn decode_image(bytes: &[u8], preview_edge: Option<u32>) -> Result<Loaded> {
             let end = text.floor_char_boundary(text.len().min(limit));
             return Ok(Loaded {
                 content: Content::Image(image),
+                image_metadata: preview_edge.map(|_| ImageMetadata::vector(svg.size())),
                 svg: Some(SvgSource {
                     text: text[..end].to_owned(),
                     complete: end == text.len(),
@@ -248,17 +299,29 @@ fn decode_image(bytes: &[u8], preview_edge: Option<u32>) -> Result<Loaded> {
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
     let decoded = reader.decode()?;
+    let image_metadata = preview_edge.map(|_| {
+        let format = format.map_or_else(String::new, |format| {
+            format!("{format:?}").to_ascii_uppercase()
+        });
+        let mut metadata = ImageMetadata::raster(format, Some((decoded.width(), decoded.height())));
+        metadata.read_exif(Cursor::new(bytes));
+        metadata
+    });
     let decoded = if let Some(edge) = preview_edge {
         decoded.thumbnail(edge, edge)
     } else {
         decoded
     };
     let image = decoded.to_rgba8();
-    Ok(Content::Image(RasterImage::from_rgba_unmultiplied(
+    let image = RasterImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
         image.as_raw(),
-    ))
-    .into())
+    );
+    Ok(Loaded {
+        content: Content::Image(image),
+        image_metadata,
+        svg: None,
+    })
 }
 
 fn parse_svg(text: &str) -> Result<SvgImage> {

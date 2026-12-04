@@ -4,7 +4,7 @@
 use crate::ui_signal::UiSignal;
 use crate::{
     filesystem::{Entry, Location},
-    viewer::{Content, Loaded},
+    viewer::{Content, ImageMetadata, Loaded},
 };
 use std::{
     path::Path,
@@ -27,6 +27,7 @@ pub struct Preview {
     pending: Option<Receiver<Result<Loaded, String>>>,
     pub(crate) text: String,
     pub(crate) image: Option<crate::viewer::RasterImage>,
+    image_metadata: Option<ImageMetadata>,
     pub(crate) loading: bool,
 }
 impl Preview {
@@ -50,13 +51,53 @@ impl Preview {
             .filter(|(_, entry)| !entry.is_dir && crate::viewer::is_image_extension(&entry.path))
     }
 
+    pub(crate) fn image_details(&self) -> Vec<(&'static str, String)> {
+        let (Some((_, entry)), Some(metadata)) = (self.image_target(), &self.image_metadata) else {
+            return Vec::new();
+        };
+        if self.svg_xml {
+            return Vec::new();
+        }
+
+        let file = if entry.size_known {
+            format!(
+                "{} · {}",
+                metadata.format,
+                crate::filesystem::human_size(entry.size)
+            )
+        } else {
+            metadata.format.clone()
+        };
+        [
+            ("File", Some(file)),
+            ("Dimensions", metadata.dimensions.clone()),
+            (
+                "Modified",
+                entry
+                    .modified
+                    .map(|_| crate::preferences::Column::Modified.value(entry, false)),
+            ),
+            ("Captured", metadata.captured.clone()),
+            ("Camera", metadata.camera.clone()),
+            ("Exposure", metadata.exposure.clone()),
+            ("GPS location", metadata.location.clone()),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| value.map(|value| (label, value)))
+        .collect()
+    }
+
     /// Updates the preview target when the location, path, size, or modification time
     /// changes. Clears the previous preview and queues the new one. Video previews use
     /// listing metadata immediately.
     pub fn select(&mut self, location: Location, entry: Option<Entry>) {
         let changed = match (&self.target, &entry) {
             (Some((l, e)), Some(n)) => {
-                *l != location || e.path != n.path || e.modified != n.modified || e.size != n.size
+                *l != location
+                    || e.path != n.path
+                    || e.modified != n.modified
+                    || e.size != n.size
+                    || e.size_known != n.size_known
             }
             (None, None) => false,
             _ => true,
@@ -70,6 +111,7 @@ impl Preview {
             self.svg = None;
             self.svg_xml = false;
             self.image = None;
+            self.image_metadata = None;
             self.text.clear();
             self.changed = Some(Instant::now());
             self.loading = self.target.is_some();
@@ -115,6 +157,7 @@ impl Preview {
         }
         if let Some(result) = crate::background::poll(&mut self.pending) {
             let result = result.map(|loaded| {
+                self.image_metadata = loaded.image_metadata;
                 if let Some(svg) = loaded.svg {
                     self.svg = Some(svg.image);
                     self.complete = svg.complete;

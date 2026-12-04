@@ -23,6 +23,7 @@ export struct FileColumn { title: string, width: float, role: ColumnRole }
 export struct FileRow { id: string, name: string, cells: [string], directory: bool, selected: bool, cursor: bool, payload: string, icon: image, native-icon: bool, fallback-icon: string, symlink: bool }
 export struct RenameField { id: string, name: string, selection-end: int }
 export struct PdfMark {x:float,y:float,width:float,height:float}
+export struct ImageDetail { label: string, value: string }
 export struct TerminalCell { column: int, text: string, foreground: color, background: color, bold: bool, cursor: bool }
 export struct TerminalRow { cells: [TerminalCell], text: string }
 
@@ -646,6 +647,7 @@ export component CommanderWindow inherits Window {
     out property <float> preview-button-width: preview-native-slot.width / 1px;
     in property <image> preview-image;
     in property <bool> preview-image-file;
+    in property <[ImageDetail]> preview-image-details;
     callback open-preview-image();
     in property <bool> preview-svg;
     in property <bool> preview-svg-xml;
@@ -1248,7 +1250,13 @@ export component CommanderWindow inherits Window {
                         clicked => {root.toggle-preview-svg();}
                     }
                     if root.preview-source: DialogChoice {accessible-label:"Preview source view";model:root.preview-source-modes;current-value <=> root.preview-source-mode;selected(value)=>{root.preview-source-mode-selected(value);}}
-                    preview-picture := Image { source: root.preview-image; image-fit: contain; height: self.source.height > 0 ? 200px : 0px; }
+                    preview-picture := Image {
+                        source: root.preview-image; image-fit: contain;
+                        min-height: 0px;
+                        preferred-height: self.source.height > 0 ? 200px : 0px;
+                        max-height: self.preferred-height;
+                        vertical-stretch: 0;
+                    }
                     Button { text: Words.translate("Open full view",Words.version); accessible-label: Words.translate("Open image in full view",Words.version);
                         visible: root.preview-image-file && !root.preview-native; height: self.visible ? 32px : 0px; vertical-stretch: 0;
                         enabled: root.preview-can-open;
@@ -1278,7 +1286,31 @@ export component CommanderWindow inherits Window {
                     }
                     TextEdit {visible:root.preview-source && !root.preview-source-active;max-height:self.visible?100000px:0px;min-height:0px;
                         text:root.preview-text;read-only:true;font-family:root.source-font-family;wrap:no-wrap;accessible-label:Words.translate("Preview contents",Words.version);}
-                    ScrollView {visible:!root.preview-source && !root.preview-video;max-height:self.visible?100000px:0px;min-height:0px;
+                    ScrollView {
+                        visible: root.preview-image-file && root.preview-image-details.length > 0;
+                        max-height: self.visible ? 100000px : 0px;
+                        min-height: self.visible ? 64px : 0px;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, image-details.preferred-height);
+                        changed visible => { self.content-y = 0px; }
+                        image-details := VerticalLayout {
+                            x: 0px; y: 0px;
+                            width: max(0px, parent.width - 8px);
+                            height: self.preferred-height;
+                            spacing: 8px;
+                            Text {
+                                text: Words.translate("Details", Words.version);
+                                color: Palette.foreground;
+                                font-weight: 700;
+                            }
+                            for detail in root.preview-image-details: VerticalLayout {
+                                spacing: 2px;
+                                Text { text: Words.translate(detail.label, Words.version); color: Palette.foreground; font-weight: 600; wrap: word-wrap; }
+                                Text { text: detail.value; color: Palette.foreground; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                    ScrollView {visible:!root.preview-source && !root.preview-video && root.preview-image-details.length == 0;max-height:self.visible?100000px:0px;min-height:0px;
                         Text { x:0px; y:0px; width:parent.width; text: root.preview-text; wrap: word-wrap; color: Palette.foreground; vertical-alignment: top; horizontal-alignment: TextHorizontalAlignment.left; } }
                     if root.preview-source-notice != "": Text {text:root.preview-source-notice;wrap:word-wrap;color:Palette.foreground;}
                     }

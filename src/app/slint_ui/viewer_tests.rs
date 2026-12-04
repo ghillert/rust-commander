@@ -775,12 +775,53 @@ fn video_preview_replaces_source_controls_with_metadata_and_local_open_action() 
 }
 
 #[test]
-fn image_preview_opens_the_displayed_file_in_the_full_viewer() {
-    let (_root, ui, state, path) = setup("preview.png", &[]);
-    image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
-        .save(&path)
+fn image_preview_shows_original_details_and_opens_the_displayed_file() {
+    use exif::{Field, In, Tag, Value, experimental::Writer};
+    use image::{ExtendedColorType, ImageEncoder, codecs::jpeg::JpegEncoder};
+    use std::io::Cursor;
+
+    let ascii = |value: &str| Value::Ascii(vec![value.as_bytes().to_vec()]);
+    let rational = |parts: &[(u32, u32)]| {
+        Value::Rational(parts.iter().copied().map(exif::Rational::from).collect())
+    };
+    let fields = [
+        (Tag::Make, ascii("Example")),
+        (Tag::Model, ascii("Example Camera")),
+        (Tag::DateTimeOriginal, ascii("2026:12:02 17:47:15")),
+        (Tag::OffsetTimeOriginal, ascii("-10:00")),
+        (Tag::FNumber, rational(&[(16, 10)])),
+        (Tag::ExposureTime, rational(&[(1, 50)])),
+        (Tag::FocalLength, rational(&[(606, 100)])),
+        (Tag::PhotographicSensitivity, Value::Short(vec![2000])),
+        (Tag::GPSLatitudeRef, ascii("N")),
+        (Tag::GPSLatitude, rational(&[(21, 1), (15, 1), (30, 1)])),
+        (Tag::GPSLongitudeRef, ascii("W")),
+        (Tag::GPSLongitude, rational(&[(157, 1), (50, 1), (0, 1)])),
+        (Tag::GPSAltitudeRef, Value::Byte(vec![0])),
+        (Tag::GPSAltitude, rational(&[(12, 1)])),
+    ]
+    .map(|(tag, value)| Field {
+        tag,
+        value,
+        ifd_num: In::PRIMARY,
+    });
+    let mut writer = Writer::new();
+    for field in &fields {
+        writer.push_field(field);
+    }
+    let mut exif = Cursor::new(Vec::new());
+    writer.write(&mut exif, false).unwrap();
+
+    let mut jpeg = Vec::new();
+    let mut encoder = JpegEncoder::new(&mut jpeg);
+    encoder.set_exif_metadata(exif.into_inner()).unwrap();
+    let pixels = image::RgbImage::from_pixel(1200, 900, image::Rgb([255, 0, 0]));
+    encoder
+        .encode(pixels.as_raw(), 1200, 900, ExtendedColorType::Rgb8)
         .unwrap();
+    let (_root, ui, state, path) = setup("preview.jpg", &jpeg);
     let entry = filesystem::entry_from_path(&path).unwrap();
+    let file_size = filesystem::human_size(entry.size);
     {
         let mut a = state.borrow_mut();
         let location = a.app.tab().location.clone();
@@ -802,11 +843,30 @@ fn image_preview_opens_the_displayed_file_in_the_full_viewer() {
     }
     assert!(ui.get_preview_image_file());
     assert!(ui.get_preview_can_open());
+    assert_eq!(ui.get_preview_image().size().width, 800);
+    let details: std::collections::BTreeMap<_, _> = ui
+        .get_preview_image_details()
+        .iter()
+        .map(|detail| (detail.label.to_string(), detail.value.to_string()))
+        .collect();
+    assert_eq!(details["File"], format!("JPEG · {file_size}"));
+    assert_eq!(details["Dimensions"], "1200 × 900 · 1.1 MP");
+    assert!(details.contains_key("Modified"));
+    assert_eq!(details["Captured"], "2026-12-02 17:47:15 UTC-10:00");
+    assert_eq!(details["Camera"], "Example Camera");
+    assert_eq!(details["Exposure"], "f/1.6 · 1/50 s · 6.06 mm · ISO 2000");
+    assert_eq!(details["GPS location"], "21.25833°, -157.83333° · 12 m");
     ui.invoke_open_preview_image();
     wait(&state, &ui);
     assert!(ui.get_viewer_visible());
-    assert_eq!(ui.get_viewer_image().size().width, 2);
-    assert_eq!(ui.get_viewer_image().size().height, 2);
+    assert_eq!(ui.get_viewer_image().size().width, 1200);
+    assert_eq!(ui.get_viewer_image().size().height, 900);
+
+    let mut a = state.borrow_mut();
+    let location = a.app.tab().location.clone();
+    a.app.preview.select(location, None);
+    a.sync(&ui);
+    assert_eq!(ui.get_preview_image_details().row_count(), 0);
 }
 
 #[test]
@@ -855,9 +915,11 @@ fn svg_preview_opens_full_view_and_edit_opens_the_source() {
     );
 
     assert!(ui.get_preview_svg());
+    assert_eq!(ui.get_preview_image_details().row_count(), 3);
     ui.invoke_toggle_preview_svg();
     assert!(ui.get_preview_svg_xml());
     assert!(ui.get_preview_source());
+    assert_eq!(ui.get_preview_image_details().row_count(), 0);
     assert_eq!(ui.get_preview_image().size().width, 0);
     assert_eq!(ui.get_preview_text(), source);
     ui.invoke_preview_source_mode_selected("Plain original".into());
