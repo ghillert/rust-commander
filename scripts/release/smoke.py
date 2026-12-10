@@ -130,9 +130,17 @@ def windows(directory, version, target, work):
             launch(installed / "rust-commander.exe", version, work)
             if sentinel.read_text() != "preserve settings":
                 raise ValueError("Installer changed user configuration")
-        run(installed / "uninstall.exe", "/S", f"_?={installed}")
-        if (installed / "rust-commander.exe").exists() or sentinel.read_text() != "preserve settings":
-            raise ValueError("Uninstall did not remove the program or preserved-settings check failed")
+        # NSIS runs a temporary copy so it can remove the installed uninstaller.
+        # Wait for the whole process tree before inspecting files or cleaning up.
+        uninstaller = installed / "uninstall.exe"
+        run("pwsh", "-NoProfile", "-NonInteractive", "-Command",
+            "$p = Start-Process -FilePath $env:RELEASE_UNINSTALLER -ArgumentList '/S' "
+            "-NoNewWindow -Wait -PassThru -ErrorAction Stop; exit $p.ExitCode",
+            env=dict(os.environ, RELEASE_UNINSTALLER=str(uninstaller)), timeout=120)
+        if (installed / "rust-commander.exe").exists() or uninstaller.exists():
+            raise ValueError("Uninstall left the application or its uninstaller installed")
+        if not sentinel.is_file() or sentinel.read_text() != "preserve settings":
+            raise ValueError("Uninstall changed user configuration")
     finally:
         sentinel.unlink(missing_ok=True)
 
@@ -149,7 +157,11 @@ def linux(directory, version, work, kind):
     image.chmod(0o755)
     launch(image, version, work, ("--appimage-extract-and-run",))
     run(image, "--appimage-extract", cwd=work, stdout=subprocess.DEVNULL)
-    launch(work / "squashfs-root/AppRun", version, work)
+    app_run = work / "squashfs-root/AppRun"
+    mode = app_run.stat().st_mode & 0o777
+    if mode & 0o111 != 0o111:
+        raise ValueError(f"AppRun mode {mode:04o} must allow owner, group and others to execute it")
+    launch(app_run, version, work)
 
 
 def main():

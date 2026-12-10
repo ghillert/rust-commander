@@ -317,16 +317,23 @@ def package(target, app_only=False):
     else:
         config["formats"] = ["deb", "appimage"]
         config["deb"] = {"depends": linux_dependencies(binary)}
+        # cargo-packager 0.11.8 copies its mode-0764 launcher over AppRun.
+        # Stage the destination first so cp retains its executable mode.
+        app_run = stage / "AppRun"
+        app_run.touch()
+        app_run.chmod(0o755)
         # Slint loads window-system/OpenGL libraries dynamically; ldd alone is
         # not enough for a self-contained AppImage. Drivers stay on the host.
         # linuxdeploy's exclusions omit parts of the text-rendering stack,
         # even though the executable links them. Seed that closure explicitly
         # so the AppImage launches on a minimal desktop runtime.
-        config["appimage"] = {"libs": ["libfontconfig.so.1", "libfreetype.so.6",
-                                        "libharfbuzz.so.0", "libfribidi.so.0",
-                                        "libgtk-4.so.1", "libEGL.so.1", "libGL.so.1",
-                                        "libxkbcommon.so.0", "libxkbcommon-x11.so.0", "libwayland-client.so.0",
-                                        "libX11.so.6", "libX11-xcb.so.1", "libXcursor.so.1", "libXi.so.6", "libXrandr.so.2"]}
+        config["appimage"] = {
+            "files": {str(app_run): "AppRun"},
+            "libs": ["libfontconfig.so.1", "libfreetype.so.6", "libharfbuzz.so.0", "libfribidi.so.0",
+                     "libgtk-4.so.1", "libEGL.so.1", "libGL.so.1",
+                     "libxkbcommon.so.0", "libxkbcommon-x11.so.0", "libwayland-client.so.0",
+                     "libX11.so.6", "libX11-xcb.so.1", "libXcursor.so.1", "libXi.so.6", "libXrandr.so.2"],
+        }
     config_file = stage / "packager.json"
     config_file.write_text(json.dumps(config, indent=2) + "\n")
     env = os.environ.copy()
@@ -337,7 +344,9 @@ def package(target, app_only=False):
             del env[key]
     env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
     env["CI"] = "true"  # create-dmg must not depend on interactive Finder automation.
-    run(packager_command(), "--config", config_file, "--release", env=env)
+    # AppImage's initial copy also applies the caller's umask to AppRun.
+    run(packager_command(), "--config", config_file, "--release", env=env,
+        umask=0o022 if expected_os == "Linux" else -1)
     if target.startswith("macos"):
         app = stage / "packages/Rust Commander.app"
         run("codesign", "--verify", "--deep", "--strict", app)
