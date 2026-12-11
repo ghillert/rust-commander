@@ -783,6 +783,18 @@ pub(super) fn fixture() -> (tempfile::TempDir, Adapter, PathBuf, PathBuf) {
     (root, adapter, left, right)
 }
 
+#[track_caller]
+pub(super) fn wait_for_ui_worker(description: &str, mut poll: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !poll() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Timed out waiting for {description}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn wait_for_folder_tools(
     state: &Rc<RefCell<Adapter>>,
     ui: &CommanderWindow,

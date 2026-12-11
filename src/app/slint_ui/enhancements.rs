@@ -587,22 +587,17 @@ mod tests {
         state.borrow_mut().sync(&ui);
         (root, ui, state, left, right)
     }
+    #[track_caller]
     fn wait(state: &Rc<RefCell<Adapter>>, ui: &CommanderWindow, done: impl Fn(&Adapter) -> bool) {
-        for _ in 0..500 {
-            {
-                let mut a = state.borrow_mut();
-                let ctx = a.ctx.clone();
-                a.app.poll(&ctx);
-                a.enhancements_tick();
-                a.viewer_tools_tick();
-                a.sync(ui);
-                if done(&a) {
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("UI worker did not finish");
+        super::super::tests::wait_for_ui_worker("the viewer or enhancement worker", || {
+            let mut a = state.borrow_mut();
+            let ctx = a.ctx.clone();
+            a.app.poll(&ctx);
+            a.enhancements_tick();
+            a.viewer_tools_tick();
+            a.sync(ui);
+            done(&a)
+        });
     }
     #[test]
     fn tab_switches_file_panes_but_fields_keep_natural_focus_traversal() {

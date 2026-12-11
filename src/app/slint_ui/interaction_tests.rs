@@ -723,45 +723,47 @@ fn menu_dividers_are_skipped_and_headings_wrap_in_both_directions() {
 #[test]
 fn ownership_acl_form_loads_async_and_retains_invalid_drafts() {
     let (_root, ui, state, left, _right) = setup();
-    ui.invoke_selected(0, path_id(&left.join("alpha.txt")).into(), false, false);
+    let path = left.join("alpha.txt");
+    let before = crate::security_metadata::read(&path).unwrap();
+    ui.invoke_selected(0, path_id(&path).into(), false, false);
     ui.invoke_action("OwnershipAcl".into());
-    for _ in 0..1000 {
+    tests::wait_for_ui_worker("the ownership and ACL form to load", || {
         let mut a = state.borrow_mut();
         a.security_tick();
         a.sync(&ui);
-        if a.security_dialog().is_some_and(|dialog| !dialog.busy) {
-            break;
-        }
-        drop(a);
-        std::thread::sleep(Duration::from_millis(3));
-    }
+        a.security_dialog().is_some_and(|dialog| !dialog.busy)
+    });
     assert_eq!(ui.get_dialog_title(), "Ownership and ACL");
-    ui.invoke_dialog_field(
-        "security-owner".into(),
-        "rust-commander-no-such-identity".into(),
+    assert!(
+        ui.get_dialog_error().is_empty(),
+        "{}",
+        ui.get_dialog_error()
     );
+    // A malformed rule exercises validation without a network account lookup.
+    let invalid_acl = "not an ACL rule";
+    ui.invoke_dialog_field("security-acl".into(), invalid_acl.into());
     ui.invoke_dialog_action("security-apply".into());
-    for _ in 0..1000 {
+    assert!(
+        state.borrow().app.job.is_some(),
+        "ACL validation did not start"
+    );
+    tests::wait_for_ui_worker("the ACL validation job to finish", || {
         let mut a = state.borrow_mut();
         let ctx = a.ctx.clone();
         a.app.poll(&ctx);
         a.security_tick();
         a.sync(&ui);
-        if a.app.job.is_none() {
-            break;
-        }
-        drop(a);
-        std::thread::sleep(Duration::from_millis(3));
-    }
+        a.app.job.is_none()
+    });
     assert_eq!(ui.get_dialog_title(), "Ownership and ACL");
     assert!(!ui.get_dialog_error().is_empty());
     assert!(
         ui.get_dialog_fields()
             .iter()
-            .any(|f| f.id == "security-owner" && f.value == "rust-commander-no-such-identity")
+            .any(|f| f.id == "security-acl" && f.value == invalid_acl)
     );
     ui.invoke_dialog_action("cancel".into());
-    assert!(left.join("alpha.txt").exists());
+    assert_eq!(crate::security_metadata::read(&path).unwrap(), before);
 }
 
 #[test]
