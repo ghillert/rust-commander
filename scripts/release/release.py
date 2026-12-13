@@ -20,6 +20,7 @@ import urllib.parse
 
 ROOT = Path(os.environ.get("RELEASE_ROOT", Path(__file__).resolve().parents[2])).resolve()
 TARGETS_FILE = "scripts/release/targets.json"
+RELEASE_NOTES_ASSET = "RELEASE.md"
 
 
 def release_targets(contents):
@@ -267,16 +268,23 @@ def remote_assets(api, release):
 def missing_assets(api, release, directory, expected):
     require_draft(release)
     missing = set(expected)
+    # JReleaser attaches the full changelog when it truncates the draft body.
+    allowed = missing | {RELEASE_NOTES_ASSET}
     for asset in remote_assets(api, release):
         name = asset["name"]
-        if name not in expected or name not in missing:
+        if name not in allowed:
             raise ValueError(f"Unexpected/duplicate release asset: {name}")
+        allowed.remove(name)
         if asset["state"] == "starter" and asset["size"] == 0:
             # GitHub can leave a zero-byte starter after a failed upload.
             api.request("DELETE", api.prefix + f"releases/assets/{asset['id']}")
             continue
         if asset["state"] != "uploaded":
             raise ValueError(f"Release asset is not fully uploaded: {name}")
+        if name == RELEASE_NOTES_ASSET:
+            if asset["size"] <= 0:
+                raise ValueError(f"Release notes attachment is empty: {name}")
+            continue
         local = directory / name
         remote_digest = asset.get("digest")
         if not remote_digest:
@@ -289,7 +297,8 @@ def missing_assets(api, release, directory, expected):
     return sorted(missing)
 
 
-def write_config(directory, version, names, config_path, upload_checksums=True):
+def write_config(directory, version, names, config_path, upload_checksums=True,
+                 generate_changelog=True):
     config = json.loads((ROOT / "jreleaser.json").read_text(encoding="utf-8"))
     config["project"]["version"] = version
     config["files"] = {"artifacts": [{"path": str((directory / name).resolve())} for name in names]}
@@ -298,6 +307,8 @@ def write_config(directory, version, names, config_path, upload_checksums=True):
         github["owner"], github["name"] = os.environ["GITHUB_REPOSITORY"].split("/", 1)
     github["prerelease"] = {"enabled": bool(version_parts(version)[1])}
     github["checksums"] = upload_checksums
+    if not generate_changelog:
+        github["changelog"]["enabled"] = False
     config_path.write_text(json.dumps(config, indent=2) + "\n")
 
 
@@ -349,9 +360,10 @@ def publish(api, version, commit, directory, jreleaser="jreleaser"):
     # the matching local branch in order to generate and upload a release.
     subprocess.run(["git", "checkout", "-B", f"release/v{version}", commit], check=True)
     if pending or not release:
-        # Only missing assets are offered to JReleaser. Existing files and edited
-        # draft notes are preserved; partial-run checksums are never uploaded.
-        write_config(directory, version, pending, config, upload_checksums=False)
+        # On an existing draft JReleaser would replace an auto-generated notes
+        # attachment, even if only the missing packages are in the config.
+        write_config(directory, version, pending, config, upload_checksums=False,
+                     generate_changelog=release is None)
         require_draft(release_for(api, version))
         subprocess.run([jreleaser, "release", *options], check=True)
     release = release_for(api, version)
@@ -362,12 +374,13 @@ def publish(api, version, commit, directory, jreleaser="jreleaser"):
     return release
 
 
-def sync_pr(api, version, release_url):
+def sync_pr(api, version, commit, release_url):
     owner = api.repo.split("/")[0]
     branch = f"release/v{version}"
     existing = api.get("pulls?state=all&base=main&head=" + urllib.parse.quote(f"{owner}:{branch}", safe=""))
-    if existing:
-        return existing[0]["html_url"]
+    for pr in existing:
+        if pr["head"]["sha"] == commit and (pr["state"] == "open" or pr.get("merged_at")):
+            return pr["html_url"]
     build_run = os.environ.get("RELEASE_BUILD_RUN_ID", os.environ["GITHUB_RUN_ID"])
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{api.repo}/actions/runs/{build_run}"
     pr = api.post("pulls", {"title": f"Prepare Rust Commander {version}", "head": branch, "base": "main",
@@ -404,7 +417,7 @@ def main():
             out.write(f"commit={head}\nversion={args.version}\n")
     else:
         release = publish(api, args.version, args.commit, args.directory)
-        url = sync_pr(api, args.version, release["html_url"])
+        url = sync_pr(api, args.version, args.commit, release["html_url"])
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
             out.write(f"## Release ready for review\n\n[Draft release]({release['html_url']})\n\n"
                       f"[Version synchronization PR]({url})\n\nCommit: `{args.commit}`\n\n"

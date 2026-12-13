@@ -88,7 +88,8 @@ queue.
 
 The release also contains `checksums_sha256.txt` and `release-manifest.json`.
 The manifest records the source commit, hashes, sizes, and signing status.
-JReleaser generates the changelog and checksums. GitHub also supplies source
+JReleaser generates the changelog and checksums. A long changelog may also appear
+as `RELEASE.md`, outside the package checksum list. GitHub supplies source
 archives for the tag. All downloads stay attached to that version's release
 page after publication; CI artifact retention does not remove release assets.
 

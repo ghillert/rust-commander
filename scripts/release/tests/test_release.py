@@ -33,6 +33,7 @@ class FakeGitHub:
         self.commit = None
         self.release = None
         self.assets = []
+        self.pull_requests = []
         self.run = {"path": ".github/workflows/release.yml", "event": "workflow_dispatch",
                     "head_branch": "main", "head_sha": "source", "status": "completed"}
         self.jobs = [{"name": name, "conclusion": "success"} for name in
@@ -58,9 +59,16 @@ class FakeGitHub:
             return self.commit
         if "/assets?" in path:
             return copy.deepcopy(self.assets)
+        if path.startswith("pulls?state=all&base=main&head="):
+            return copy.deepcopy(self.pull_requests)
         raise AssertionError(path)
 
     def post(self, path, data):
+        if path == "pulls":
+            pr = dict(data, html_url="https://example.test/pull/new", state="open",
+                      head={"ref": data["head"], "sha": self.branch}, merged_at=None)
+            self.pull_requests.append(pr)
+            return pr
         if data["ref"].startswith("refs/tags/"):
             self.tag = data["sha"]
             return {"object": {"sha": self.tag}}
@@ -208,6 +216,7 @@ class ReleaseTests(unittest.TestCase):
                     assets[name]={'sha256':release.digest(directory/name),'size':15}
                 (directory/f'{target}.json').write_text(json.dumps({'version':'0.8.0','commit':'release','target':target,'assets':assets}))
             interrupted=False;uploaded=[]
+            notes = {"id": 100, "name": "RELEASE.md", "size": 16000, "state": "uploaded"}
             def command(args,**kwargs):
                 nonlocal interrupted
                 if args[0]=='git':
@@ -221,6 +230,10 @@ class ReleaseTests(unittest.TestCase):
                 elif args[1]=='release':
                     if api.release is None:
                         api.release={'id':1,'draft':True,'prerelease':False,'html_url':'https://example.test/draft','body':'original'}
+                        self.assertTrue(config["release"]["github"]["changelog"].get("enabled", True))
+                        api.assets.append(notes.copy())
+                    else:
+                        self.assertFalse(config["release"]["github"]["changelog"]["enabled"])
                     for path in paths:
                         self.assertNotIn(path.name,uploaded)
                         uploaded.append(path.name)
@@ -238,6 +251,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(result['body'],'maintainer edits')
                 self.assertCountEqual(uploaded, [*release.asset_names('0.8.0'),
                                                  'release-manifest.json', 'checksums_sha256.txt'])
+                self.assertEqual([asset for asset in api.assets if asset["name"] == "RELEASE.md"], [notes])
                 self.assertEqual(api.tag,'release')
                 self.assertEqual(release.publish(api,'0.8.0','release',directory),result)
                 api.release['draft']=False
@@ -336,6 +350,48 @@ class ReleaseTests(unittest.TestCase):
             (directory/'one').write_text('modified')
             with self.assertRaises(ValueError):
                 release.missing_assets(api,draft,directory,["one","two","three"])
+
+    def test_only_one_completed_notes_attachment_is_allowed(self):
+        api = FakeGitHub()
+        draft = {"id": 1, "draft": True}
+        notes = {"id": 1, "name": "RELEASE.md", "size": 16000, "state": "uploaded"}
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            api.assets = [notes]
+            self.assertEqual(release.missing_assets(api, draft, directory, ["package.zip"]), ["package.zip"])
+            for assets, error in (
+                ([notes, dict(notes, id=2)], "Unexpected/duplicate release asset"),
+                ([dict(notes, name="README.md")], "Unexpected/duplicate release asset"),
+                ([dict(notes, size=0)], "Release notes attachment is empty"),
+                ([dict(notes, state="starter")], "Release asset is not fully uploaded"),
+            ):
+                with self.subTest(assets=assets), self.assertRaisesRegex(ValueError, error):
+                    api.assets = assets
+                    release.missing_assets(api, draft, directory, [])
+
+    def test_version_pr_reuses_only_an_open_or_merged_pr_for_the_tested_commit(self):
+        api = FakeGitHub()
+        version = "1.0.0-M1"
+        commit = release.prepare(api, version, "source", "123")
+        branch = f"release/v{version}"
+        api.pull_requests = [
+            {"html_url": "https://example.test/pull/old", "state": "closed",
+             "head": {"ref": branch, "sha": "previous-release"}, "merged_at": None},
+        ]
+        draft = "https://example.test/release/current"
+        env = {"GITHUB_RUN_ID": "456", "RELEASE_BUILD_RUN_ID": "123", "GITHUB_SERVER_URL": "https://github.com"}
+        with patch.dict(os.environ, env):
+            url = release.sync_pr(api, version, commit, draft)
+            self.assertEqual(url, "https://example.test/pull/new")
+            pr = api.pull_requests[-1]
+            self.assertEqual(pr["head"], {"ref": branch, "sha": commit})
+            self.assertEqual(pr["base"], "main")
+            self.assertIn(draft, pr["body"])
+            self.assertIn("actions/runs/123", pr["body"])
+            self.assertEqual(release.sync_pr(api, version, commit, draft), url)
+            pr.update(state="closed", merged_at="2026-12-12T10:00:00Z")
+            self.assertEqual(release.sync_pr(api, version, commit, draft), url)
+            self.assertEqual(len(api.pull_requests), 2)
 
     def test_complete_matrix_and_tampering(self):
         with tempfile.TemporaryDirectory() as tmp:
